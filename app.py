@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, mbid TEXT UNIQUE NOT NU
 CREATE TABLE IF NOT EXISTS subscriptions (name TEXT NOT NULL REFERENCES users(name), job INTEGER NOT NULL REFERENCES jobs(id), created INTEGER NOT NULL, PRIMARY KEY(name,job));
 CREATE TABLE IF NOT EXISTS attempts (scope TEXT NOT NULL, ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS attempts_scope ON attempts(scope,ts);
+CREATE TABLE IF NOT EXISTS appearance (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS audit_job_insert AFTER INSERT ON jobs BEGIN INSERT INTO audit(actor,action,target,ts) VALUES('system','request created',NEW.artist,NEW.created); END;
+CREATE TRIGGER IF NOT EXISTS audit_job_state AFTER UPDATE OF state ON jobs WHEN OLD.state != NEW.state BEGIN INSERT INTO audit(actor,action,target,ts) VALUES('system','state: '||NEW.state,NEW.artist,NEW.updated); END;
 '''
 
 def now(): return int(time.time())
@@ -161,10 +165,19 @@ def validate_config(cfg):
     return p
 
 def digest(token): return hashlib.sha256(token.encode()).hexdigest()
-def session_start(response,name):
+NAV_SESSIONS = {}
+NAV_LOCK = threading.Lock()
+
+def session_start(response,name,password=None,url=None):
     tok=secrets.token_urlsafe(32)
     with db() as c:
         c.execute('DELETE FROM sessions WHERE expires<?',(now(),)); c.execute('INSERT INTO sessions VALUES(?,?,?)',(digest(tok),name,now()+TTL))
+    if password and url:
+        salt=secrets.token_hex(16)
+        with NAV_LOCK:
+            for k,v in list(NAV_SESSIONS.items()):
+                if v[0]<=now(): NAV_SESSIONS.pop(k,None)
+            NAV_SESSIONS[digest(tok)]=(now()+TTL,url,{"u":name,"s":salt,"t":hashlib.md5((password+salt).encode()).hexdigest(),"v":"1.16.1","c":"MusicRequestarr","f":"json"})
     response.set_cookie(COOKIE,tok,max_age=TTL,httponly=True,secure=SECURE,samesite='strict',path='/')
 
 def who(req,admin=False):
@@ -215,7 +228,7 @@ def art(a):
 
 def artist_summary(a,existing=None):
     e=existing or {}; s=e.get('statistics') or {}
-    return {'mbid':a.get('foreignArtistId'),'name':a.get('artistName','Unknown artist'),'description':str(a.get('disambiguation') or a.get('overview') or '')[:240],'genres':(a.get('genres') or [])[:4],'image':art(a),'in_lidarr':bool(existing),'monitored':bool(e.get('monitored')),'future':e.get('monitorNewItems'),'albums':s.get('albumCount'),'tracks':s.get('trackFileCount')}
+    return {'mbid':a.get('foreignArtistId'),'name':a.get('artistName','Unknown artist'),'description':str(a.get('disambiguation') or a.get('overview') or '')[:240],'genres':(a.get('genres') or [])[:4],'image':artwork(a.get('foreignArtistId')),'in_lidarr':bool(existing),'monitored':bool(e.get('monitored')),'future':e.get('monitorNewItems'),'albums':s.get('albumCount'),'tracks':s.get('trackFileCount')}
 
 def change_job(jid,**values):
     allowed={'state','note','artist_id','command_id','started','search_sent'}
@@ -325,7 +338,7 @@ def bootstrap(req:Request):
     if cfg:
         try:u=who(req)
         except HTTPException:pass
-    return {'configured':bool(cfg),'setup_ready':bool(SETUP_TOKEN and len(SETUP_TOKEN)>=24),'user':u,'version':VERSION,'secure_cookie':SECURE}
+    return {'configured':bool(cfg),'setup_ready':bool(SETUP_TOKEN and len(SETUP_TOKEN)>=24),'user':u,'version':VERSION,'secure_cookie':SECURE,'appearance':appearance_config()}
 @app.post('/api/setup/profiles')
 def setup_profiles(body:dict,req:Request):
     rate(req,'setup',limit=30);setup_guard(body);cfg=config_input(body)
@@ -349,7 +362,7 @@ def setup(body:dict,req:Request,response:Response):
         c.execute('BEGIN IMMEDIATE')
         if c.execute('SELECT 1 FROM config').fetchone():err(409,'Already configured.')
         c.execute('INSERT INTO config VALUES(1,?)',(json.dumps(cfg),));c.execute('INSERT INTO users(name,admin,enabled,auto,created) VALUES(?,1,1,1,?)',(name,now()))
-    session_start(response,name);return {'ok':True}
+    session_start(response,name,str(body.get('password','')),cfg['navidrome_url']);return {'ok':True}
 @app.post('/api/login')
 def login(body:dict,req:Request,response:Response):
     cfg=config()
@@ -360,10 +373,11 @@ def login(body:dict,req:Request,response:Response):
     with db() as c:
         c.execute('INSERT INTO users(name,admin,created) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET admin=excluded.admin',(name,int(admin),now()))
         if not c.execute('SELECT enabled FROM users WHERE name=?',(name,)).fetchone()[0]:err(403,'Portal account disabled.')
-    session_start(response,name);return {'ok':True}
+    session_start(response,name,str(body.get('password','')),cfg['navidrome_url']);return {'ok':True}
 @app.post('/api/logout')
 def logout(req:Request,response:Response):
     with db() as c:c.execute('DELETE FROM sessions WHERE digest=?',(digest(req.cookies.get(COOKIE,'')),))
+    with NAV_LOCK: NAV_SESSIONS.pop(digest(req.cookies.get(COOKIE,'')),None)
     response.delete_cookie(COOKIE,path='/',secure=SECURE,samesite='strict');return {'ok':True}
 @app.get('/api/search')
 def search(req:Request,q:str=''):
@@ -389,6 +403,7 @@ def request_artist(body:dict,req:Request):
         else:
             jid=j['id'];state=j['state']
         c.execute('INSERT INTO subscriptions VALUES(?,?,?)',(u['name'],jid,now()))
+        c.execute('INSERT INTO audit(actor,action,target,ts) VALUES(?,?,?,?)',(u['name'],'requested',name,now()))
     return {'id':jid,'state':state}
 @app.get('/api/requests')
 def get_requests(req:Request):
@@ -436,6 +451,7 @@ def save_settings(body:dict,req:Request):
         if c.execute("SELECT 1 FROM jobs WHERE state IN ('queued','submitting','refreshing') LIMIT 1").fetchone():err(409,'Active requests exist.')
         c.execute('UPDATE config SET body=? WHERE id=1',(json.dumps(cfg),))
         if cfg['navidrome_url']!=old['navidrome_url']:c.execute('DELETE FROM sessions')
+        c.execute('INSERT INTO audit(actor,action,target,ts) VALUES(?,?,?,?)',(u['name'],'service settings updated','configuration',now()))
     return {'ok':True}
 @app.get('/api/admin/status')
 def status(req:Request):
@@ -450,7 +466,7 @@ def admin_jobs(req:Request):
     with db() as c: return [dict(x) for x in c.execute('SELECT j.*,(SELECT group_concat(name,\', \') FROM subscriptions WHERE job=j.id) AS requested_by FROM jobs j ORDER BY j.created DESC LIMIT 300')]
 @app.post('/api/admin/jobs/{jid}')
 def admin_job(jid:int,body:dict,req:Request):
-    who(req,True);action=body.get('action')
+    actor=who(req,True);action=body.get('action')
     with db() as c:
         c.execute('BEGIN IMMEDIATE');j=c.execute('SELECT * FROM jobs WHERE id=?',(jid,)).fetchone()
         if not j:err(404,'Request not found.')
@@ -458,6 +474,7 @@ def admin_job(jid:int,body:dict,req:Request):
             c.execute("UPDATE jobs SET state='queued',note='',command_id=NULL,started=NULL,updated=?,search_sent=0 WHERE id=?",(now(),jid))
         elif action=='reject' and j['state']=='pending':c.execute("UPDATE jobs SET state='rejected',note='Declined by administrator.',updated=? WHERE id=?",(now(),jid))
         else:err(409,'Action unavailable in current state.')
+        c.execute('INSERT INTO audit(actor,action,target,ts) VALUES(?,?,?,?)',(actor['name'],action,j['artist'],now()))
     return {'ok':True}
 @app.get('/api/admin/users')
 def users(req:Request):
@@ -472,4 +489,134 @@ def update_user(name:str,body:dict,req:Request):
         if not c.execute('SELECT 1 FROM users WHERE name=?',(name,)).fetchone():err(404,'User not found.')
         c.execute('UPDATE users SET enabled=?,auto=?,quota=? WHERE name=?',(int(enabled),int(auto),quota,name))
         if not enabled:c.execute('DELETE FROM sessions WHERE name=?',(name,))
+        c.execute('INSERT INTO audit(actor,action,target,ts) VALUES(?,?,?,?)',(u['name'],'user permissions updated',name,now()))
     return {'ok':True}
+
+# V0.2 additions: all persistent schema changes are additive.
+ART_COUNT=300
+DEFAULT_APPEARANCE={'name':'Music Requestarr','accent':'blue','theme':'paper','logo':'waveform','show_developer':True,'navidrome_public_url':'','update_checks':False}
+
+def artwork(mid):
+    index=int(hashlib.sha256(str(mid or '').lower().encode()).hexdigest()[:16],16)%ART_COUNT
+    return f'/static/art/{index:03d}.svg'
+
+def appearance_config():
+    with db() as c:r=c.execute('SELECT body FROM appearance WHERE id=1').fetchone()
+    return DEFAULT_APPEARANCE | (json.loads(r[0]) if r else {})
+
+@app.post('/api/admin/appearance')
+def save_appearance(body:dict,req:Request):
+    u=who(req,True); d=appearance_config()
+    d['name']=str(body.get('name',d['name'])).strip()[:60] or 'Music Requestarr'
+    for key,options in [('accent',('blue','violet','green','rust')),('theme',('paper','midnight','blueprint')),('logo',('waveform','record','initials'))]:
+        v=body.get(key,d[key]);d[key]=v if v in options else d[key]
+    for key in ('show_developer','update_checks'):
+        if key in body:d[key]=body[key] is True
+    v=body.get('navidrome_public_url',d['navidrome_public_url']);d['navidrome_public_url']=base_url(v) if v else ''
+    with db() as c:
+        c.execute('INSERT INTO appearance VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',(json.dumps(d),))
+        c.execute('INSERT INTO audit(actor,action,target,ts) VALUES(?,?,?,?)',(u['name'],'appearance updated','configuration',now()))
+    return d
+
+@app.get('/api/community')
+def community(req:Request):
+    who(req)
+    with db() as c:
+        query='SELECT j.mbid,j.artist AS name,j.state,j.updated,COUNT(s.name) AS requests,MAX(s.created) AS requested_at FROM jobs j JOIN subscriptions s ON j.id=s.job GROUP BY j.id '
+        recent=[dict(r) for r in c.execute(query+'ORDER BY requested_at DESC LIMIT 12')]
+        trending=[dict(r) for r in c.execute(query+'ORDER BY requests DESC,requested_at DESC LIMIT 12')]
+    return {'recent':recent,'trending':trending}
+
+def album_complete(a):
+    st=a.get('statistics') or {}; total=st.get('totalTrackCount') or 0
+    return total>0 and (st.get('trackFileCount') or 0)>=total
+
+@app.get('/api/artists/{mid}')
+def artist_detail(mid:str,req:Request):
+    u=who(req);rate(req,'artist',u['name'],60,60);mid=mbid(mid);cfg=config();a=find_artist(cfg,mid)
+    summary=artist_summary(a or lookup(cfg,mid),a); rows=[]
+    if a:
+        profile=profile_info(lid(cfg,'metadataprofile/'+str(a['metadataProfileId'])))
+        rows=[{'id':x['id'],'title':x.get('title','Untitled release'),'type':x.get('albumType','Unknown'),'date':x.get('releaseDate',''),'monitored':bool(x.get('monitored')),'complete':album_complete(x)} for x in lid(cfg,'album',params={'artistId':a['id']}) if eligible(x,profile)]
+    with db() as c: j=c.execute('SELECT j.id,j.state FROM jobs j JOIN subscriptions s ON s.job=j.id WHERE j.mbid=? AND s.name=?',(mid,u['name'])).fetchone()
+    return summary|{'releases':rows,'release_data_available':bool(a),'request':dict(j) if j else None,'complete':sum(x['complete'] for x in rows),'total':len(rows)}
+
+# Navidrome auth tokens are reusable credentials: keep them only in RAM,
+# scoped to the current portal session and verified on each access by Navidrome.
+def nav_user_call(req,path,params=None):
+    who(req);cfg=config()
+    with NAV_LOCK: entry=NAV_SESSIONS.get(digest(req.cookies.get(COOKIE,'')))
+    if not entry or entry[0]<=now() or entry[1]!=cfg['navidrome_url']:err(409,'Sign out and sign in again to reconnect your Navidrome library.')
+    data=call(entry[1],'/rest/'+path+'.view','POST',form=entry[2]|(params or {})).get('subsonic-response',{})
+    if data.get('status')!='ok':err(409,'Navidrome library access unavailable. Sign in again.')
+    return data
+
+@app.get('/api/library/recent')
+def recent_library(req:Request):
+    u=who(req);rate(req,'library',u['name'],30,60)
+    data=nav_user_call(req,'getAlbumList2',{'type':'newest','size':16})
+    return [{'id':str(a.get('id','')),'title':a.get('name') or a.get('title','Unknown album'),'name':a.get('artist','Unknown artist'),'artist_id':a.get('artistId'),'image':artwork(a.get('artistId') or a.get('artist'))} for a in data.get('albumList2',{}).get('album',[])][:16]
+
+@app.get('/api/library/match/{mid}')
+def nav_match(mid:str,req:Request):
+    u=who(req);rate(req,'navmatch',u['name'],30,60);mid=mbid(mid);cfg=config();a=find_artist(cfg,mid) or lookup(cfg,mid);name=a['artistName']
+    data=nav_user_call(req,'search3',{'query':name,'artistCount':25,'albumCount':0,'songCount':0})
+    rows=data.get('searchResult3',{}).get('artist',[])
+    matches=[x for x in rows if str(x.get('musicBrainzId','')).lower()==mid] or [x for x in rows if str(x.get('name','')).casefold()==name.casefold() and not x.get('musicBrainzId')]
+    if len(matches)!=1 or not matches[0].get('id'):return {'found':False,'note':'No unique matching artist in your Navidrome library.'}
+    from urllib.parse import quote
+    base=appearance_config()['navidrome_public_url'] or cfg['navidrome_url']
+    return {'found':True,'url':base+'/#/artist/'+quote(str(matches[0]['id']),safe='')+'/show','note':'Matched artist in your Navidrome library.'}
+
+@app.get('/api/profile')
+def user_profile(req:Request):
+    u=who(req)
+    with db() as c:
+        counts={r[0]:r[1] for r in c.execute('SELECT j.state,COUNT(*) FROM jobs j JOIN subscriptions s ON j.id=s.job WHERE s.name=? GROUP BY j.state',(u['name'],))}
+        sessions=c.execute('SELECT COUNT(*) FROM sessions WHERE name=? AND expires>?',(u['name'],now())).fetchone()[0]
+    return {'name':u['name'],'admin':bool(u['admin']),'created':u['created'],'counts':counts,'sessions':sessions,'quota':u['quota'] or config()['quota']}
+
+@app.post('/api/profile/revoke')
+def revoke_sessions(req:Request):
+    u=who(req);keep=digest(req.cookies.get(COOKIE,''))
+    with db() as c:
+        tokens=[r[0] for r in c.execute('SELECT digest FROM sessions WHERE name=? AND digest!=?',(u['name'],keep))]
+        c.execute('DELETE FROM sessions WHERE name=? AND digest!=?',(u['name'],keep))
+    with NAV_LOCK:
+        for t in tokens:NAV_SESSIONS.pop(t,None)
+    return {'revoked':len(tokens)}
+
+@app.get('/api/admin/audit')
+def audit_log(req:Request):
+    who(req,True)
+    with db() as c:return [dict(x) for x in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 200')]
+
+@app.get('/api/admin/export')
+def export_config(req:Request):
+    who(req,True)
+    with db() as c:
+        tables={t:[dict(r) for r in c.execute('SELECT * FROM '+t)] for t in ('users','jobs','subscriptions','audit')}
+    return {'version':VERSION,'configuration':{k:v for k,v in config().items() if k!='lidarr_key'},'appearance':appearance_config(),**tables,'note':'Nonsecret export, not a complete restorable database backup. Contains user and request history.'}
+
+@app.get('/api/admin/update')
+def check_update(req:Request):
+    u=who(req,True);rate(req,'update',u['name'],5,300)
+    if not appearance_config()['update_checks']:return {'enabled':False}
+    import re
+    data=call('https://api.github.com','/repos/CashR1/music-requestarr/releases',params={'per_page':20})
+    versions=[]
+    for r in data:
+        tag=str(r.get('tag_name',''))
+        if not r.get('draft') and re.fullmatch(r'v?\d+\.\d+\.\d+',tag):versions.append((tuple(map(int,tag.lstrip('v').split('.'))),tag))
+    latest=max(versions,default=(tuple(map(int,VERSION.split('.'))),'v'+VERSION))
+    return {'enabled':True,'current':VERSION,'latest':latest[1],'update_available':latest[0]>tuple(map(int,VERSION.split('.'))),'url':'https://github.com/CashR1/music-requestarr/releases'}
+
+@app.get('/sw.js')
+def service_worker():
+    return FileResponse(BASE/'static/sw.js',media_type='application/javascript',headers={'Cache-Control':'no-store'})
+
+@app.get('/api/artwork/{mid}')
+def artist_art(mid:str):
+    # Public, immutable decorative art; no library data or remote fetch.
+    index=artwork(mbid(mid)).split('/')[-1]
+    return FileResponse(BASE/'static/art'/index,media_type='image/svg+xml')

@@ -2,13 +2,30 @@
 
 **A small request portal for Navidrome, Lidarr and Soularr.**
 
-Search for an artist, request the entire eligible discography, and keep future releases monitored. Listeners use their existing Navidrome accounts; administrators control access, quotas and approvals. The interface uses paper-and-ink styling, an editorial grid, blue accents and hand-written ASCII artwork.
+Search for an artist, request the entire eligible discography, and keep future releases monitored. Listeners use their existing Navidrome accounts; administrators control access, quotas and approvals. The interface uses paper-and-ink styling, an editorial grid, configurable accents, ASCII-inspired styling and 300 locally generated abstract artworks.
 
-**Status:** v0.1.0 alpha. Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
+**Status:** v0.2.0 alpha. Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
 
-![Discover screen with demonstration data](docs/discover.png)
+![v0.1 Discover screen with demonstration data](docs/discover.png)
 
 [First-run setup preview](docs/setup.png)
+
+
+## What's new in v0.2.0
+
+- Waveform favicon, mobile icons and installable online web app. HTTPS is required for service worker registration on remote hosts. No authenticated responses are cached for offline use.
+- 300 original abstract SVG covers across 20 design families. Each artist receives a stable hash-based assignment; artwork collisions are normal.
+- Artist detail pages, release counts and availability from Lidarr, request progress refreshed in batches, community activity and trending artists. Release lists are available after Lidarr has indexed an artist.
+- Recent Navidrome albums and artist links using the current listener’s own credentials. Set a browser-accessible Navidrome URL under Appearance. Ambiguous matches are not linked.
+- Debounced search, device-local search history, request filters, profile statistics, paper/midnight/blueprint themes and responsive layouts.
+- Server name, selectable logo and accent, developer attribution linking to cashroyer.com (admin can hide it globally; users can hide it on their device).
+- Service status, retry controls, opt-in GitHub update checks, nonsecret export, audit trail and session revocation. Existing accounts, jobs, sessions and service configuration use the same database.
+
+### Known limits
+
+This is an alpha. Automated tests use simulated service responses. Live Docker builds and browser end-to-end tests are still required. Soularr is read-only; progress is Lidarr library completion, not transfer speed. Update checks are opt-in and initiated from Settings. Logos and accents are bundled choices rather than arbitrary uploads. Request history remains capped by the original API, and live progress refreshes in batches of 15. The export contains private user/request history and is not a restorable full backup.
+
+See [UPGRADE.md](UPGRADE.md) before replacing an existing container.
 
 ## Features
 
@@ -57,7 +74,7 @@ For upgrades, back up the persistent named volume and edit the image version in 
 
 ## Publishing (maintainers)
 
-Push the extracted repository (including hidden `.github` and `.gitignore` files) to a GitHub repository named `music-requestarr`. The CI workflow tests each push. Create a GitHub release/tag such as `v0.1.0` targeting the tested main branch. The included Publish container workflow runs tests and publishes version `0.1.0` and `latest` to `ghcr.io/<lowercase-owner>/music-requestarr`. It uses GitHub Actions' built-in token with package write permission; no personal token is required. The workflow targets amd64 and arm64; successful remote builds are required to verify these platforms. After the first publication, open the package settings and change visibility to Public if necessary (public repository visibility alone does not guarantee public package visibility). Use a pinned version for installations. For future releases, update `VERSION` in `app.py` and the changelog, commit, test, then create a new version tag. Review action versions and consider pinning actions to reviewed commit SHAs before production release. Do not publish real `.env` files, tokens, database backups or private configuration. The existing preview screenshots show the original development name.
+Push the extracted repository (including hidden `.github` and `.gitignore` files) to a GitHub repository named `music-requestarr`. The CI workflow tests each push. Create a GitHub release/tag such as `v0.2.0` targeting the tested main branch. The included Publish container workflow runs tests and publishes version `0.2.0` and `latest` to `ghcr.io/<lowercase-owner>/music-requestarr`. It uses GitHub Actions' built-in token with package write permission; no personal token is required. The workflow targets amd64 and arm64; successful remote builds are required to verify these platforms. After the first publication, open the package settings and change visibility to Public if necessary (public repository visibility alone does not guarantee public package visibility). Use a pinned version for installations. For future releases, update `VERSION` in `app.py` and the changelog, commit, test, then create a new version tag. Review action versions and consider pinning actions to reviewed commit SHAs before production release. Do not publish real `.env` files, tokens, database backups or private configuration. The older setup screenshot is retained as a reference for the first-run workflow.
 
 ## How artist monitoring works
 
@@ -69,10 +86,10 @@ Soularr remains the acquisition worker. It discovers missing monitored releases 
 
 Finish setup on a trusted LAN **before** exposing the portal. For HTTPS access through a tunnel or reverse proxy, set `COOKIE_SECURE=true` in Compose and redeploy. Then sign in via HTTPS; HTTP access will not retain the secure session cookie. Keep Navidrome/Lidarr/Soularr service endpoints on a trusted network; use HTTPS between hosts if traffic crosses an untrusted network. Do not expose Lidarr or Soularr administration publicly. An optional authentication gateway is useful for a small trusted community.
 
-- Session cookies are HttpOnly, SameSite=Strict and expire after 12 hours; server-side session tokens are hashed. No Navidrome password is persisted. Navidrome admin role is refreshed on login; account revocation in Navidrome does not instantly revoke a portal session. Disable the local portal user to revoke sessions immediately.
+- Session cookies are HttpOnly, SameSite=Strict and expire after 12 hours; server-side session tokens are hashed. No Navidrome password is persisted. V0.2 keeps a reusable salted Subsonic token in RAM for each authenticated session; treat process memory as sensitive. After a restart, sign in again to restore library views. Navidrome admin role is refreshed on login; account revocation in Navidrome does not instantly revoke a portal session. Disable the local portal user to revoke sessions immediately.
 - Service configuration and the Lidarr API key are stored in a private SQLite volume **without encryption at rest**. Treat the data volume/backups like credentials. No keys are returned by settings API. Do not store actual keys in this repository.
 - Non-GET API calls require a custom same-origin header; cross-site browser requests are rejected. No CORS is enabled. Rate limiting is per source IP and user; users behind a proxy can share an IP quota. Use a reverse proxy for additional rate limits and request-body limits. The app does not trust spoofable proxy headers.
-- Only administrators can set service URLs. The portal does not follow redirects on service requests. Artwork URLs from Lidarr are optional HTTPS remote images fetched by the browser with no referrer; they may contact external artwork hosts. 
+- Only administrators can set service URLs. The portal does not follow redirects on service requests. Artist artwork is bundled locally, assigned deterministically by MusicBrainz ID, and does not contact external artwork hosts. 
 - The Docker image intentionally runs one worker/one replica. Do not run multiple replicas against the same SQLite volume. This is an alpha, not a security-audited multi-tenant service.
 - Changing Lidarr's URL after requests exist is blocked to prevent mixing server identities. Changing active service settings while jobs are processing is also blocked. Back up data before making integration changes.
 
