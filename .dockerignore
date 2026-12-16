@@ -1,0 +1,12 @@
+.git
+.github
+.env
+.env.*
+__pycache__
+**/__pycache__
+.venv
+data
+*.db
+*.sqlite3*
+compose.truenas.yaml
+tests

@@ -1,0 +1,20 @@
+services:
+  music-requestarr:
+    build: .
+    image: music-requestarr:local
+    ports:
+      - "19473:8080"
+    environment:
+      SETUP_TOKEN: "${SETUP_TOKEN:?Generate a setup token in .env first}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      DATA_DIR: /data
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - music_requests_data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  music_requests_data:

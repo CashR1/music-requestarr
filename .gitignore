@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+*.sqlite3*
+*.db
+__pycache__/
+.venv/
+data/
+compose.truenas.yaml
+*.zip
+
+compose.local.yaml
