@@ -14,7 +14,7 @@ class V030(unittest.TestCase):
         self.setup_portal();self.post('/requests',{'mbid':MID});before=self.client.get('/api/requests').json();old=m.artwork(MID)
         with m.db() as c:c.execute('DROP TABLE community_preferences')
         m.init();self.assertEqual(before,self.client.get('/api/requests').json());self.assertEqual(old,m.artwork(MID));self.assertEqual(m.config()['lidarr_key'],'test-secret')
-        self.assertIn('app.js?v=0.4.0',self.client.get('/').text);self.assertEqual(self.client.get('/static/app.js?v=0.4.0').headers['cache-control'],'no-store');self.assertEqual(self.client.get('/healthz').json()['version'],'0.4.0')
+        self.assertIn('app.js?v=0.5.0',self.client.get('/').text);self.assertEqual(self.client.get('/static/app.js?v=0.5.0').headers['cache-control'],'no-store');self.assertEqual(self.client.get('/healthz').json()['version'],'0.5.0')
     def test_theme_login_logo(self):
         self.setup_portal();png=(m.BASE/'static/icon-192.png').read_bytes();logo='data:image/png;base64,'+base64.b64encode(png).decode()
         for theme in m.THEMES:

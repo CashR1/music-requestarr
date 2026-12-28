@@ -5,7 +5,7 @@ RUN groupadd --gid 10001 requestsapp && useradd --uid 10001 --gid 10001 --no-cre
     && mkdir -p /data && touch /data/.initialized && chown -R 10001:10001 /data
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py ./
+COPY app.py v5.py ./
 COPY static ./static
 USER 10001:10001
 EXPOSE 8080

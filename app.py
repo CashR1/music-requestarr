@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.4.0'
+VERSION = '0.5.0'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -241,7 +241,7 @@ def art(a):
 
 def artist_summary(a,existing=None):
     e=existing or {}; s=e.get('statistics') or {}
-    return {'mbid':a.get('foreignArtistId'),'name':a.get('artistName','Unknown artist'),'description':str(a.get('disambiguation') or a.get('overview') or '')[:240],'genres':(a.get('genres') or [])[:4],'image':artwork(a.get('foreignArtistId')),'in_lidarr':bool(existing),'monitored':bool(e.get('monitored')),'future':e.get('monitorNewItems'),'albums':s.get('albumCount'),'tracks':s.get('trackFileCount')}
+    return {'mbid':a.get('foreignArtistId'),'name':a.get('artistName','Unknown artist'),'description':str(a.get('overview') or a.get('disambiguation') or '')[:240],'genres':(a.get('genres') or [])[:4],'image':artwork(a.get('foreignArtistId')),'in_lidarr':bool(existing),'monitored':bool(e.get('monitored')),'future':e.get('monitorNewItems'),'albums':s.get('albumCount'),'tracks':s.get('trackFileCount')}
 
 def change_job(jid,**values):
     allowed={'state','note','artist_id','command_id','started','search_sent'}
@@ -319,8 +319,9 @@ def worker(stop):
 @contextlib.asynccontextmanager
 async def lifespan(app):
     init(); stop=threading.Event(); t=threading.Thread(target=worker,args=(stop,),daemon=True); t.start()
+    maintenance=threading.Thread(target=v5.maintenance,args=(stop,),daemon=True); maintenance.start()
     yield
-    stop.set(); t.join(timeout=2)
+    stop.set(); t.join(timeout=2); maintenance.join(timeout=2)
 
 app=FastAPI(title='Music Requestarr',version=VERSION,docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.mount('/static',StaticFiles(directory=BASE/'static'),name='static')
@@ -507,7 +508,7 @@ def update_user(name:str,body:dict,req:Request):
 
 # V0.2 additions: all persistent schema changes are additive.
 ART_COUNT=300
-THEMES=('paper','midnight','blueprint','forest','sunset','graphite','lavender','sand','ocean')
+THEMES=('paper','midnight','blueprint','forest','sunset','graphite','lavender','sand','ocean','obsidian','terminal','copper','rose','arctic','plum')
 DEFAULT_APPEARANCE={'login_title':'Tune in.','login_message':'Sign in with your Navidrome account.','login_art':'ascii','custom_logo':'','name':'Music Requestarr','accent':'blue','theme':'paper','logo':'waveform','show_developer':True,'navidrome_public_url':'','update_checks':False}
 
 def artwork(mid):
@@ -574,7 +575,7 @@ def nav_user_call(req,path,params=None):
 def recent_library(req:Request):
     u=who(req);rate(req,'library',u['name'],30,60)
     data=nav_user_call(req,'getAlbumList2',{'type':'newest','size':16})
-    return [{'id':str(a.get('id','')),'title':a.get('name') or a.get('title','Unknown album'),'name':a.get('artist','Unknown artist'),'artist_id':a.get('artistId'),'image':artwork(a.get('artistId') or a.get('artist'))} for a in data.get('albumList2',{}).get('album',[])][:16]
+    return [{'id':str(a.get('id','')),'title':a.get('name') or a.get('title','Unknown album'),'name':a.get('artist','Unknown artist'),'artist_id':a.get('artistId'),'nav_cover':a.get('coverArt'),'image':artwork(a.get('artistId') or a.get('artist'))} for a in data.get('albumList2',{}).get('album',[])][:16]
 
 @app.get('/api/library/match/{mid}')
 def nav_match(mid:str,req:Request):
@@ -693,7 +694,7 @@ def library_albums(req,kind,size=50):
     return [a for a in d.get('albumList2',{}).get('album',[]) if isinstance(a,dict)][:size]
 
 def album_summary(a):
-    return {'id':str(a.get('id','')),'title':a.get('name') or a.get('title','Unknown album'),'name':a.get('artist','Unknown artist'),'artist_id':a.get('artistId'),'play_count':a.get('playCount') if isinstance(a.get('playCount'),int) else None,'image':artwork(a.get('artistId') or a.get('artist'))}
+    return {'id':str(a.get('id','')),'title':a.get('name') or a.get('title','Unknown album'),'name':a.get('artist','Unknown artist'),'artist_id':a.get('artistId'),'nav_cover':a.get('coverArt'),'play_count':a.get('playCount') if isinstance(a.get('playCount'),int) else None,'image':artwork(a.get('artistId') or a.get('artist'))}
 
 @app.get('/api/profile/listening')
 def listening_stats(req:Request):
@@ -816,24 +817,26 @@ def activity(req:Request):
 # v0.4: additive data, optional public metadata, read-only acquisition metrics.
 from fastapi import Query
 V4_DEFAULT={'discovery':True,'slskd_url':'','slskd_key':''}
-PUBLIC_LOCK=threading.Lock(); PUBLIC_CACHE={}; PUBLIC_LAST={}
+PUBLIC_LOCK=threading.Lock(); PUBLIC_CACHE={}; PUBLIC_LAST={}; PUBLIC_PROVIDER_LOCKS={k:threading.Lock() for k in ('lb','mb','wd','wiki','commons')}
 
 def v4_settings():
     with db() as c:r=c.execute('SELECT body FROM v4_settings WHERE id=1').fetchone()
     return V4_DEFAULT | (json.loads(r[0]) if r else {})
 
 def public_metadata(provider,path,params,body=None):
-    base={'lb':'https://api.listenbrainz.org','mb':'https://musicbrainz.org'}[provider]
+    base={'lb':'https://api.listenbrainz.org','mb':'https://musicbrainz.org','wd':'https://www.wikidata.org','wiki':'https://en.wikipedia.org','commons':'https://commons.wikimedia.org'}[provider]
     key=(provider,path,json.dumps(params,sort_keys=True),json.dumps(body,sort_keys=True))
-    with PUBLIC_LOCK:
-        t=time.monotonic();item=PUBLIC_CACHE.get(key)
-        if item and t-item[0]<3600:return item[1]
+    with PUBLIC_PROVIDER_LOCKS[provider]:
+        with PUBLIC_LOCK:
+            t=time.monotonic();item=PUBLIC_CACHE.get(key)
+            if item and t-item[0]<3600:return item[1]
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.4.0 (https://github.com/CashR1/music-requestarr)'})
-        PUBLIC_CACHE[key]=(time.monotonic(),result)
-        if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.5.0 (https://github.com/CashR1/music-requestarr)'})
+        with PUBLIC_LOCK:
+            PUBLIC_CACHE[key]=(time.monotonic(),result)
+            if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
         return result
 
 def valid_mid(value):
@@ -978,7 +981,7 @@ def library_health(req:Request):
         except ServiceError:failed=None
         groups=Counter((e['artist'],e['title']) for e in failures if e['artist'] or e['title'])
         repeated=[{'artist':a,'title':t,'count':n} for (a,t),n in groups.most_common() if n>1]
-        return {'totals':total,'growth':growth,'missing':missing_rows,'missing_count':missing_count,'failed_imports':failed,'errors':failures,'repeated_errors':repeated,'note':history_note+' Growth starts when this dashboard is visited; storage is Lidarr-reported track file size, not disk free space.'}
+        return {'totals':total,'growth':growth,'missing':missing_rows,'missing_count':missing_count,'failed_imports':failed,'errors':failures,'repeated_errors':repeated,'note':history_note+' Growth is recorded by daily snapshots and dashboard visits; storage is Lidarr-reported track file size, not disk free space.'}
     return cached_activity('v4health:'+digest(json.dumps(cfg,sort_keys=True)),load,60)
 
 @app.get('/api/v4/collection')
@@ -990,7 +993,7 @@ def artist_collection(req:Request,offset:int=0,q:str=''):
     for group in dicts(d.get('artists',{}).get('index')):
         for a in dicts(group.get('artist')):
             if q.casefold() not in str(a.get('name','')).casefold():continue
-            mid=valid_mid(a.get('musicBrainzId'));rows.append({'name':str(a.get('name','Unknown artist')),'id':str(a.get('id','')),'mbid':mid,'image':artwork(mid or a.get('id')),'albums':a.get('albumCount')})
+            mid=valid_mid(a.get('musicBrainzId'));rows.append({'name':str(a.get('name','Unknown artist')),'id':str(a.get('id','')),'mbid':mid,'nav_cover':a.get('coverArt'),'image':artwork(mid or a.get('id')),'albums':a.get('albumCount')})
     rows.sort(key=lambda a:a['name'].casefold());return {'artists':rows[offset:offset+48],'total':len(rows),'next_offset':offset+48 if offset+48<len(rows) else None}
 
 def day_utc():return dt.datetime.now(dt.timezone.utc).date().isoformat()
@@ -1067,5 +1070,10 @@ def clear_listening(body:dict,req:Request):
     if body.get('confirm') is not True:err(400,'Confirmation required.')
     with db() as c:
         c.execute('DELETE FROM v4_listening_daily WHERE name=?',(u['name'],))
+        c.execute("DELETE FROM v5_awards WHERE name=? AND badge IN ('Genre atlas','Sound atlas')",(u['name'],))
         c.execute("DELETE FROM v4_badges WHERE name=? AND badge IN ('First snapshot','Listening explorer','Eclectic ear','Genre traveler','Genre navigator','Observed listener','Heavy rotation')",(u['name'],))
     return {'cleared':True}
+
+# Register additive v0.5 routes and schema after the existing application.
+import v5
+SCHEMA += v5.SCHEMA

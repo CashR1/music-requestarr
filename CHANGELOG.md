@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 (alpha)
+
+- Real artist photos, attributed biographies, MusicBrainz facts, artist profile redesign, related-artist network and release-group artwork/availability. Persistent metadata and bounded raster image cache, admin provider switches/tests and image/biography corrections. Keep all 300 original fallback artworks.
+- Advanced artist/genre/country/decade/availability searches, underground per-page rankings, historical emerging chart comparisons, daily artist, genre encyclopedia, global keyboard search and personal discovery defaults.
+- Bookmarks, follows, in-app release/import notifications, shared picks, unique pending request votes and listening clubs.
+- XP/levels, 16 additional persistent achievements, rarity tiers, profile titles, opt-in showcases and taste compatibility, monthly/quarterly seasons, collective challenges and archived winners.
+- Library milestones, daily growth snapshots, separate acquisition counts, six extra themes (15 total), mobile navigation, configurable homepage sections, announcements, and optional daily SQLite backups.
+- Original monitoring logic, settings, requests, users, artist art assignments and all prior features preserved by additive schema.
+- 37 backend regression/integration tests passed with mocked upstreams (also with pinned requirements). Both V0.4 and V0.5 Chromium smoke tests passed. JavaScript syntax check passes. Live provider and Docker deployment testing still required.
+
 ## 0.4.0 (alpha)
 
 - ListenBrainz community charts and similar artists, MusicBrainz genre search and per-page popularity rankings, plus Lidarr name search. No Last.fm.
