@@ -146,18 +146,50 @@ async function flushMeta(){
   if(metaPending.size&&!metaTimer)metaTimer=setTimeout(flushMeta,500);
 }
 const v5Observer=typeof IntersectionObserver!=='undefined'?new IntersectionObserver(entries=>{for(const x of entries)if(x.isIntersecting){v5Observer.unobserve(x.target);x.target.v5Load?.()}},{rootMargin:'160px'}):null;
+// Keep generated artwork visible until a real candidate actually loads.
+function offerArtwork(im,credit,url,label,rank){
+  if(!url||v5Prefs.images==='abstract')return;
+  if((im.v061Rank??Infinity)<rank)return;
+  im.v061Tried??=new Set();
+  if(im.v061Tried.has(url)){
+    if(im.dataset.realArtwork===url&&label)clear(credit,label);
+    return;
+  }
+  im.v061Tried.add(url);
+  const probe=new Image();probe.decoding='async';
+  probe.onload=()=>{
+    if(!im.isConnected||(im.v061Rank??Infinity)<rank)return;
+    im.v061Rank=rank;im.dataset.realArtwork=url;im.src=url;clear(credit,label||null);
+  };
+  probe.onerror=()=>{};probe.src=url;
+}
+function applyArtwork(im,credit,d){
+  if(v5Prefs.images==='abstract')return;
+  if(d.photo_overridden){
+    // Explicit blank image override means generated artwork only.
+    if(!d.image){im.v061Rank=-1;im.src=d.fallback||artPath(d.mbid);clear(credit);return;}
+    offerArtwork(im,credit,d.image+'?v='+(d.updated||0),metaCredit(d),0);return;
+  }
+  if(d.image)offerArtwork(im,credit,d.image+'?v='+(d.updated||0),metaCredit(d),10);
+  if(d.secondary_image)offerArtwork(im,credit,d.secondary_image,metaCredit(d.secondary_credit||{}),20);
+  if(d.nav_image)offerArtwork(im,credit,d.nav_image,text('span','Navidrome artist artwork','photo-credit'),30);
+  if(d.album_image)setTimeout(()=>{if(im.isConnected&&(im.v061Rank??Infinity)>80)offerArtwork(im,credit,d.album_image,text('span','Release cover · Cover Art Archive','photo-credit'),80)},1200);
+}
 coverFor=function(a){
   const fallback=v5UUID(a.mbid)?artPath(a.mbid):a.image||'/static/art/000.svg';
-  const local=v5Prefs.images!=='abstract'&&a.nav_cover?'/api/v5/nav-art?id='+encodeURIComponent(a.nav_cover):null;
-  const im=v5Image(local||a.image||fallback,fallback,(a.name||'Artist')+' artwork'),credit=E('div',{class:'v5-credit'});
-  if(v5Prefs.images==='abstract')im.src=fallback;
+  const im=v5Image(fallback,fallback,(a.name||'Artist')+' artwork'),credit=E('div',{class:'v5-credit'});
   const box=E('div',{class:'v5-cover'},E('div',{class:'art'},im),credit);
-  if(v5UUID(a.mbid)&&v5Prefs.images!=='abstract'){
-    box.v5Load=()=>scheduleMeta(a.mbid,d=>{if(!box.isConnected)return;if(d.image){im.src=d.image;clear(credit,metaCredit(d))}});
+  if(v5Prefs.images!=='abstract'){
+    box.v5Load=()=>{
+      if(a.initial_artwork)offerArtwork(im,credit,a.initial_artwork,text('span','Artist artwork','photo-credit'),10);
+      if(a.nav_cover)offerArtwork(im,credit,'/api/v5/nav-art?id='+encodeURIComponent(a.nav_cover),text('span','Navidrome artwork','photo-credit'),30);
+      if(v5UUID(a.mbid))scheduleMeta(a.mbid,d=>{if(box.isConnected)applyArtwork(im,credit,d)});
+    };
     if(v5Observer)v5Observer.observe(box);else box.v5Load();
   }
   return box;
 };
+
 function v5Home(home){
   if(v5Prefs.announcement)home.prepend(E('div',{class:'panel v5-announcement'},text('h3','Station announcement'),text('p',v5Prefs.announcement)));
   if(v5Section('daily')){
@@ -222,7 +254,7 @@ artistPage=async function(mid){
     const detail=E('section',{class:'panel v5-artist-hero'},photo,E('div',{class:'v5-artist-info'},text('p',(a.genres||[]).join(' · '),'eyebrow'),text('h1',a.name),statusTag(a.in_lidarr?(a.monitored?'monitored':'unmonitored'):'New artist'),facts,bio,source,E('div',{class:'actions'},a.request?(a.request.state==='monitored'&&a.monitored?null:statusTag(a.request.state)):reqButton(a),link('MusicBrainz ↗',mbLink(mid))),savedControls(mid),match));
     function update(d){
       if(!detail.isConnected)return;
-      if(d.image&&v5Prefs.images!=='abstract'){im.src=d.image;clear(credit,metaCredit(d));}
+      applyArtwork(im,credit,d);
       if(d.bio){clear(bio,text('p',d.bio));clear(source,d.bio_url?link(d.bio_provider+' · '+(d.bio_license||'source'),d.bio_url):text('span',d.bio_provider||'Artist metadata'))}
       else if(!d.pending&&!a.description&&!bio.dataset.nav)clear(bio,text('p','No biography found for this artist.','muted'));
       const f=d.facts||{};clear(facts,...[f.type,f.country,f.area,f.begin?'Formed / born '+f.begin:null,f.end?'Ended / died '+f.end:null,f.disambiguation].filter(Boolean).map(x=>text('span',x,'tag')),f.members?.length?E('p',{class:'meta full'},'Members: '+f.members.join(', ')):null);
@@ -230,9 +262,10 @@ artistPage=async function(mid){
     }
     const progressPanel=E('section',{class:'panel'},text('h2','Lidarr release availability'),a.release_data_available?E('div',{},text('p',a.complete+' / '+a.total+' eligible releases complete'),E('progress',{value:a.complete,max:Math.max(1,a.total),'aria-label':'Eligible releases complete'}),text('p','Future releases: '+(a.future||'not set'),'meta'),...a.releases.map(r=>E('div',{class:'release-row'},text('strong',r.title),text('span',r.type,'meta'),statusTag(r.complete?'complete':r.monitored?'missing files':'unmonitored')))):msg('Lidarr availability becomes available after this artist is added and refreshed.'));
     clear(main,btn('← Discover',()=>show('discover')),detail,releaseGallery(mid),progressPanel,networkPanel(mid,a.name));
+    if(a.initial_artwork)offerArtwork(im,credit,a.initial_artwork,text('span','Artist artwork','photo-credit'),10);
     metaReady.delete(mid);metaAttempts.delete(mid);api('/v5/metadata',{mbids:[mid],priority:true}).then(d=>{const row=d.artists[0];if(row){metaReady.set(mid,row);update(row);if(row.pending)scheduleMeta(mid,update)}}).catch(()=>scheduleMeta(mid,update));
     api('/library/match/'+mid).then(d=>{if(d.found)match.append(E('a',{class:'button-link',href:d.url,target:'_blank',rel:'noopener noreferrer'},'Open in Navidrome ↗'))}).catch(()=>{});
-    api('/v5/nav-info/'+mid).then(d=>{const cached=metaReady.get(mid);if(d.bio&&!cached?.bio&&!a.description){bio.dataset.nav='1';clear(bio,text('p',d.bio));clear(source,text('span','Navidrome artist metadata'))}if(d.image&&!cached?.image&&v5Prefs.images!=='abstract'){im.src=d.image;clear(credit,text('span','Navidrome'))}}).catch(()=>{});
+    api('/v5/nav-info/'+mid).then(d=>{const cached=metaReady.get(mid);if(d.bio&&!cached?.bio&&!a.description){bio.dataset.nav='1';clear(bio,text('p',d.bio));clear(source,text('span','Navidrome artist metadata'))}if(d.image)offerArtwork(im,credit,d.image,text('span','Navidrome artist artwork','photo-credit'),30);if(d.album_image)offerArtwork(im,credit,d.album_image,text('span','Release cover · Navidrome','photo-credit'),70)}).catch(()=>{});
     if(boot.user.admin)match.append(btn('Edit metadata',()=>{const d=metaReady.get(mid)||{},[b,bl]=v5Input('Biography',d.bio||''),[p,pl]=v5Input('Supported artwork HTTPS URL (blank to use abstract fallback)'),[cr,crl]=v5Input('Photo credit'),[lic,licl]=v5Input('Photo license');const dlg=v5Dialog('Artist metadata override',bl,pl,crl,licl,text('p','Use your own biography or properly attributed material. Leaving the image field blank sets an abstract fallback.','help'),btn('Save override',e=>busy(e.currentTarget,async()=>{await api('/v5/override/'+mid,{bio:b.value,photo:p.value,credit:cr.value,license:lic.value});dlg.close();artistPage(mid)}),'primary'),btn('Reset override and refresh',e=>busy(e.currentTarget,async()=>{await api('/v5/override/'+mid,{reset:true,refresh:true});dlg.close();artistPage(mid)})));}));
   }catch(e){if(id===v5ArtistSerial&&view==='artist')clear(main,btn('← Discover',()=>show('discover')),msg(e.message,true))}
 };

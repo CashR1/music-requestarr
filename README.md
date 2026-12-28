@@ -4,12 +4,21 @@
 
 Search for an artist, request the entire eligible discography, and keep future releases monitored. Listeners use their existing Navidrome accounts; administrators control access, quotas and approvals. The interface uses paper-and-ink styling, an editorial grid, configurable accents, ASCII-inspired styling and 300 locally generated abstract artworks.
 
-**Status:** v0.6.0 alpha. Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
+**Status:** v0.6.1 alpha. Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
 
 ![v0.1 Discover screen with demonstration data](docs/discover.png)
 
 [First-run setup preview](docs/setup.png)
 
+
+## What's new in v0.6.1
+
+- Fixed a legacy flex-wrap rule that pushed the sidebar navigation off screen. Desktop and mobile menus scroll independently without native scrollbar chrome. Current selection/toast contrast and progress/meter styling match the theme.
+- Use verified Lidarr search-result artwork immediately rather than starting a separate duplicate lookup. Try local cover paths and approved remote artwork hosts, then exact linked Wikimedia artwork, signed-in Navidrome artist/album artwork, an exact artist-associated Cover Art Archive release cover and finally the original abstract artwork. Album-cover fallbacks are labeled, and the existing generated design remains visible until an image loads.
+- Search ranks exact artist names first, includes matching local catalog artists, removes duplicate IDs without merging same-name artists, and accepts direct MusicBrainz artist URLs/UUIDs.
+- Artwork retrieval and availability remain dependent on each source. The test suite uses simulated sources; live server access and provider coverage are not guaranteed.
+
+[Upgrade from v0.6.0](UPGRADE.md).
 
 ## What's new in v0.6.0
 
@@ -131,7 +140,7 @@ For upgrades, back up the persistent named volume and edit the image version in 
 
 ## Publishing (maintainers)
 
-Push the extracted repository (including hidden `.github` and `.gitignore` files) to a GitHub repository named `music-requestarr`. The CI workflow tests each push. Create a GitHub release/tag such as `v0.6.0` targeting the tested main branch. The included Publish container workflow runs tests and publishes version `0.6.0` and `latest` to `ghcr.io/<lowercase-owner>/music-requestarr`. It uses GitHub Actions' built-in token with package write permission; no personal token is required. The workflow targets amd64 and arm64; successful remote builds are required to verify these platforms. After the first publication, open the package settings and change visibility to Public if necessary (public repository visibility alone does not guarantee public package visibility). Use a pinned version for installations. For future releases, update `VERSION` in `app.py` and the changelog, commit, test, then create a new version tag. Review action versions and consider pinning actions to reviewed commit SHAs before production release. Do not publish real `.env` files, tokens, database backups or private configuration. The older setup screenshot is retained as a reference for the first-run workflow.
+Push the extracted repository (including hidden `.github` and `.gitignore` files) to a GitHub repository named `music-requestarr`. The CI workflow tests each push. Create a GitHub release/tag such as `v0.6.1` targeting the tested main branch. The included Publish container workflow runs tests and publishes version `0.6.1` and `latest` to `ghcr.io/<lowercase-owner>/music-requestarr`. It uses GitHub Actions' built-in token with package write permission; no personal token is required. The workflow targets amd64 and arm64; successful remote builds are required to verify these platforms. After the first publication, open the package settings and change visibility to Public if necessary (public repository visibility alone does not guarantee public package visibility). Use a pinned version for installations. For future releases, update `VERSION` in `app.py` and the changelog, commit, test, then create a new version tag. Review action versions and consider pinning actions to reviewed commit SHAs before production release. Do not publish real `.env` files, tokens, database backups or private configuration. The older setup screenshot is retained as a reference for the first-run workflow.
 
 ## How artist monitoring works
 

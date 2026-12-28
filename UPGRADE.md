@@ -1,3 +1,21 @@
+# Upgrade from v0.6.0 to v0.6.1
+
+This is a UI/artwork/search hotfix. No new mounts, services, keys or database migration are required.
+
+1. Back up your existing Music Requestarr data volume. Extract this ZIP over your GitHub Desktop source repository, preserving .git. Commit/push and publish release tag `v0.6.1`. Wait for the image build to finish.
+2. Update only the image line in your existing TrueNAS application YAML:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.6.1
+   ```
+
+   Keep all existing mounts and environment variables. The archive contains source, not a published image.
+3. Reload the portal. New versioned JavaScript/CSS URLs prevent stale assets; if you still see an old version, verify /healthz says 0.6.1 and hard-refresh. Sign in again if your Navidrome token has expired.
+4. In Profile check that image style is Real images. Existing provider switches are preserved in Settings. Album-cover fallbacks require MusicBrainz + Cover Art Archive enabled; local Navidrome fallback needs Navidrome enabled. Earlier expired/negative metadata entries will refresh through the existing queue; opening a profile prioritizes it. Some artists will still use their abstract artwork.
+5. No global tag or music rewrites occur in this hotfix. Existing Music Stack functionality and file repair opt-in are unchanged.
+
+---
+
 # Upgrade from v0.5.0 to v0.6.0
 
 1. Back up the **existing** Music Requestarr persistent volume and your music dataset (TrueNAS snapshot is recommended). Existing accounts, credentials, request history, preferences and achievements are preserved by additive database tables. Keep the old app name, port and named volume.

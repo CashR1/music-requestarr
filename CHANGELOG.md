@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 (alpha)
+
+- Fix inherited wrapping desktop sidebar, contain its vertical scrolling, and hide native page/sidebar scrollbars without disabling scrolling. Responsive menu and theme contrast fixes.
+- Preserve already-returned Lidarr image metadata, try multiple approved candidate sources, use cached signed-in Navidrome artwork and labeled exact-release cover fallback. Keep abstract art visible while verifying candidates. Explicit user/admin image preferences honored.
+- Exact-name search priority, local catalog fallback, MusicBrainz URL and ID search, ID-based deduplication.
+- Add automated regressions for artwork routing and identity, fallback and desktop/mobile sidebar.
+
 ## 0.6.0 (alpha)
 
 - Full desktop sidebar and mobile menu; administrator-only Music Stack, Wanted management, Issue center, Singles, System logs and Automation rules.

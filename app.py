@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.6.0'
+VERSION = '0.6.1'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -241,7 +241,14 @@ def art(a):
 
 def artist_summary(a,existing=None):
     e=existing or {}; s=e.get('statistics') or {}
-    return {'mbid':a.get('foreignArtistId'),'name':a.get('artistName','Unknown artist'),'description':str(a.get('overview') or a.get('disambiguation') or '')[:240],'genres':(a.get('genres') or [])[:4],'image':artwork(a.get('foreignArtistId')),'in_lidarr':bool(existing),'monitored':bool(e.get('monitored')),'future':e.get('monitorNewItems'),'albums':s.get('albumCount'),'tracks':s.get('trackFileCount')}
+    summary={'mbid':a.get('foreignArtistId'),'name':a.get('artistName','Unknown artist'),'description':str(a.get('overview') or a.get('disambiguation') or '')[:240],'genres':(a.get('genres') or [])[:4],'image':artwork(a.get('foreignArtistId')),'in_lidarr':bool(existing),'monitored':bool(e.get('monitored')),'future':e.get('monitorNewItems'),'albums':s.get('albumCount'),'tracks':s.get('trackFileCount')}
+    # Preserve already available artwork instead of discarding it and doing a second lookup.
+    mid=valid_mid(summary['mbid'])
+    if mid:
+        hint=v5.seed_artist(mid, a, bool(existing))
+        if existing and existing is not a:hint=v5.seed_artist(mid,existing,True) or hint
+        if hint:summary['initial_artwork']=hint
+    return summary
 
 def change_job(jid,**values):
     allowed={'state','note','artist_id','command_id','started','search_sent'}
@@ -402,9 +409,31 @@ def search(req:Request,q:str=''):
     u=who(req);q=q.strip()
     if not 2<=len(q)<=100:err(400,'Enter 2–100 characters.')
     rate(req,'search',u['name'],limit=60,window=60);cfg=config()
-    artists=lid(cfg,'artist/lookup',params={'term':q})
-    existing={str(a.get('foreignArtistId','')).lower():a for a in lid(cfg,'artist')}
-    return [artist_summary(a,existing.get(str(a.get('foreignArtistId','')).lower())) for a in artists[:30] if a.get('foreignArtistId')]
+    # Direct MusicBrainz artist link/UUID, exact local matches, then Lidarr's search.
+    direct=valid_mid(q)
+    if not direct:
+        try:
+            link=urlsplit(q)
+            if link.scheme in ('http','https') and link.hostname in ('musicbrainz.org','www.musicbrainz.org') and re.fullmatch(r'/artist/[0-9a-fA-F-]{36}/?',link.path):direct=valid_mid(link.path.strip('/').split('/')[-1])
+        except ValueError:pass
+    existing={str(a.get('foreignArtistId','')).lower():a for a in dicts(lid(cfg,'artist'))}
+    query=q.casefold().strip()
+    local=[a for mid,a in existing.items() if (mid==direct if direct else query in str(a.get('artistName','')).casefold())]
+    try:artists=lid(cfg,'artist/lookup',params={'term':'lidarr:'+direct if direct else q})
+    except ServiceError:
+        if not local:raise
+        artists=[]
+    def rank(a):
+        name=str(a.get('artistName','')).casefold().strip()
+        return (0 if direct and valid_mid(a.get('foreignArtistId'))==direct or name==query else 1 if name.startswith(query) else 2 if query in name else 3)
+    # A name is not an identity. Only deduplicate identical MusicBrainz IDs.
+    merged={}
+    for a in dicts(artists)+local:
+        mid=valid_mid(a.get('foreignArtistId'))
+        if mid and (not direct or mid==direct):merged.setdefault(mid,a)
+    ordered=sorted(merged.values(),key=rank)
+    return [artist_summary(a,existing.get(str(a.get('foreignArtistId','')).lower())) for a in ordered[:30]]
+
 @app.post('/api/requests')
 def request_artist(body:dict,req:Request):
     u=who(req);cfg=config();mid=mbid(body.get('mbid'));rate(req,'request',u['name'],limit=20)
@@ -837,7 +866,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.6.0 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.6.1 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))

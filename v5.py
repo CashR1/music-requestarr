@@ -7,6 +7,7 @@ import random
 import re
 import sqlite3
 import time
+import threading
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from html.parser import HTMLParser
@@ -41,7 +42,7 @@ PREF = dict(images='real', genres='', country='', decade='', popularity='any', s
             title='', favorite='', sections=None, motion=True)
 PHOTO_HOSTS = {'upload.wikimedia.org','assets.fanart.tv','images.fanart.tv','www.theaudiodb.com','theaudiodb.com',
                'artwork.lidarr.audio','images.lidarr.audio','cdn.lidarr.audio','images.plex.tv'}
-USER_AGENT = 'MusicRequestarr/0.6.0 (https://github.com/CashR1/music-requestarr)'
+USER_AGENT = 'MusicRequestarr/0.6.1 (https://github.com/CashR1/music-requestarr)'
 SECTIONS = DEFAULT['homepage']
 LOG = logging.getLogger('music-requestarr.v5')
 
@@ -73,11 +74,12 @@ def plain(v,limit=4000):
 
 
 def photo_url(value):
-    """Only HTTPS artwork from known artwork hosts, never arbitrary server-side URL requests."""
+    """Known HTTPS image hosts only. Upgrade older public HTTP metadata links."""
     try:
         p=urlsplit(str(value or ''))
-        if p.scheme=='https' and p.hostname in PHOTO_HOSTS and not p.username and not p.password and not p.query and not p.fragment and p.port in (None,443) and len(value)<2000: return value
-    except (ValueError,TypeError): pass
+        if p.scheme in ('https','http') and p.hostname in PHOTO_HOSTS and not p.username and not p.password and not p.query and not p.fragment and p.port in (None,443) and len(str(value))<2000:
+            return p._replace(scheme='https').geturl()
+    except (ValueError,TypeError):pass
     return ''
 
 
@@ -86,14 +88,38 @@ def local_cover(value):
     return v if re.fullmatch(r'/MediaCover/(?:Artists/)?[0-9]+/[a-zA-Z0-9_.-]+\.(?:jpg|jpeg|png|webp)',v,re.I) and '..' not in v else ''
 
 
-def lid_photo(a):
+def lid_photos(a):
     imgs=m.dicts(a.get('images'))
     imgs.sort(key=lambda i: 0 if str(i.get('coverType','')).lower() in ('poster','headshot') else 1)
+    out=[]
     for i in imgs:
-        local=local_cover(i.get('url'))
-        remote=photo_url(i.get('remoteUrl'))
-        if local or remote:return local or remote
-    return photo_url(a.get('remotePoster'))
+        for source in (local_cover(i.get('url')),photo_url(i.get('remoteUrl')),photo_url(i.get('url'))):
+            if source and source not in out:out.append(source)
+    poster=photo_url(a.get('remotePoster'))
+    if poster and poster not in out:out.append(poster)
+    return out[:8]
+
+def lid_photo(a):
+    return next(iter(lid_photos(a)),'')
+
+def seed_artist(mid,a,local=False):
+    """Merge search result hints without falsely marking metadata as fetched."""
+    candidates=lid_photos(a) if settings()['lidarr_metadata'] else []
+    with m.db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row=c.execute('SELECT body,expires FROM v5_metadata WHERE mid=?',(mid,)).fetchone()
+        old=json.loads(row[0]) if row else {}
+        d=dict(old)
+        if not d.get('name'):d['name']=plain(a.get('artistName'),200)
+        if local:d['in_lidarr']=True
+        if candidates:
+            d['lidarr_photos']=list(dict.fromkeys(candidates+d.get('lidarr_photos',[])))[:8]
+            if not d.get('photo') or d.get('photo_provider')=='Lidarr':
+                d.update(photo=d['lidarr_photos'][0],photo_provider='Lidarr')
+        if d!=old:
+            c.execute('INSERT INTO v5_metadata VALUES(?,?,?) ON CONFLICT(mid) DO UPDATE SET body=excluded.body,expires=excluded.expires',(mid,json.dumps(d),row[1] if row else 0))
+    d,_=cached(mid)
+    return '/api/v5/photo/'+mid if d.get('photo') else None
 
 
 def cached(mid):
@@ -105,7 +131,10 @@ def cached(mid):
     if d.get('bio_provider')=='Lidarr' and not s['lidarr_metadata'] or d.get('bio_provider')=='Wikipedia' and not s['wikimedia']: d.pop('bio',None)
     if d.get('photo_provider')=='Lidarr' and not s['lidarr_metadata'] or d.get('photo_provider')=='Wikimedia Commons' and not s['wikimedia']: d.pop('photo',None)
     if not s['musicbrainz']: d.pop('facts',None)
-    if override:d.update(json.loads(override[0]));d['overridden']=True
+    if not s['lidarr_metadata']:d.pop('lidarr_photos',None)
+    if not s['wikimedia']:d.pop('secondary_photo',None)
+    if override:
+        changes=json.loads(override[0]);d.update(changes);d['overridden']=True;d['photo_overridden']='photo' in changes
     return d, bool(row and row[1]>m.now())
 
 
@@ -130,13 +159,18 @@ def url_rel(artist, host):
 
 def enrich(mid):
     s=settings(); old,_=cached(mid); d={}; errors=[]
+    if old.get('in_lidarr'):d['in_lidarr']=True
+    if s['lidarr_metadata'] and old.get('lidarr_photos'):
+        d.update(lidarr_photos=old['lidarr_photos'],photo=old['lidarr_photos'][0],photo_provider='Lidarr')
     if s['lidarr_metadata']:
         try:
             a=m.find_artist(m.config(),mid) or m.lookup(m.config(),mid)
             d['name']=plain(a.get('artistName'),200)
             d['genres']=[plain(g,80) for g in (a.get('genres') or [])[:12]]
             if a.get('overview'):d.update(bio=plain(a['overview']),bio_provider='Lidarr')
-            if lid_photo(a):d.update(photo=lid_photo(a),photo_provider='Lidarr')
+            if lid_photo(a):
+                candidates=list(dict.fromkeys(lid_photos(a)+d.get('lidarr_photos',[])))[:8]
+                d.update(photo=candidates[0],photo_provider='Lidarr',lidarr_photos=candidates)
             d['disambiguation']=plain(a.get('disambiguation'),300)
         except (m.ServiceError,KeyError,TypeError):errors.append('Lidarr')
     if s['musicbrainz']:
@@ -173,7 +207,7 @@ def enrich(mid):
                         if page.get('extract'):
                             d.update(bio=plain(page['extract']),bio_provider='Wikipedia',bio_url='https://en.wikipedia.org/wiki/'+quote(str(page.get('title',title)).replace(' ','_'),safe=''),bio_license='CC BY-SA (Wikipedia)')
                     except m.ServiceError:errors.append('Wikipedia')
-                if not d.get('photo'):
+                if not d.get('photo') or d.get('photo_provider')=='Lidarr':
                     claims=m.dicts(item.get('claims',{}).get('P18'))
                     for claim in claims[:2]:
                         file=(((claim.get('mainsnak') or {}).get('datavalue') or {}).get('value'))
@@ -186,9 +220,9 @@ def enrich(mid):
                             license=plain((meta.get('LicenseShortName') or {}).get('value'),100)
                             image=photo_url(info.get('thumburl') or info.get('url'))
                             if image and license:
-                                d.update(photo=image,photo_provider='Wikimedia Commons',photo_license=license,
-                                         photo_credit=plain((meta.get('Artist') or {}).get('value'),300),
-                                         photo_url='https://commons.wikimedia.org/wiki/'+quote('File:'+file.replace(' ','_'),safe=':'))
+                                wiki_photo=dict(photo=image,photo_provider='Wikimedia Commons',photo_license=license,photo_credit=plain((meta.get('Artist') or {}).get('value'),300),photo_url='https://commons.wikimedia.org/wiki/'+quote('File:'+file.replace(' ','_'),safe=':'))
+                                if not d.get('photo'):d.update(wiki_photo)
+                                else:d['secondary_photo']=wiki_photo
                                 break
                         except m.ServiceError:errors.append('Wikimedia Commons')
         except (m.ServiceError,KeyError,TypeError,AttributeError):errors.append('MusicBrainz')
@@ -206,7 +240,7 @@ def enrich(mid):
 def public_profile(mid):
     d,fresh=cached(mid)
     if not fresh:enqueue([mid])
-    return {k:v for k,v in d.items() if k not in ('photo',)} | {'mbid':mid,'image':'/api/v5/photo/'+mid if d.get('photo') else None,'pending':not fresh,'fallback':m.artwork(mid)}
+    return {k:v for k,v in d.items() if k not in ('photo','lidarr_photos','secondary_photo')} | {'mbid':mid,'image':'/api/v5/photo/'+mid if d.get('photo') else None,'pending':not fresh,'fallback':m.artwork(mid)}
 
 
 def image_bytes(url,headers=None,form=None):
@@ -224,31 +258,81 @@ def image_bytes(url,headers=None,form=None):
             return (raw,typ) if typ else None
 
 
-@m.app.get('/api/v5/photo/{mid}')
-def photo(mid:str,req:Request):
-    u=m.who(req);mid=m.mbid(mid);d,_=cached(mid)
-    if prefs(u['name'])['images']=='abstract' or not d.get('photo'):return RedirectResponse(m.artwork(mid))
-    src=d['photo'];remote=photo_url(src);local=local_cover(src)
-    if not (remote or local):return RedirectResponse(m.artwork(mid))
+PHOTO_MISSES={};PHOTO_MISS_LOCK=threading.Lock()
+def serve_artist_source(src):
+    remote=photo_url(src);local=local_cover(src)
+    if not (remote or local):return None
     key=hashlib.sha256((src+'|'+(m.config()['lidarr_url'] if local else '')).encode()).hexdigest()
     folder=m.DATA/'v5-images';folder.mkdir(exist_ok=True)
     for ext,typ in [('jpg','image/jpeg'),('png','image/png'),('webp','image/webp')]:
         f=folder/(key+'.'+ext)
         if f.is_file() and m.now()-f.stat().st_mtime<30*86400:return FileResponse(f,media_type=typ)
-    # Rate-limit actual misses; image requests for cached files don't consume the limit.
+    with PHOTO_MISS_LOCK:
+        if PHOTO_MISSES.get(key,0)>m.now():return None
     try:
-        m.rate(req,'v5photo',u['name'],120,60)
         data=image_bytes(remote or m.config()['lidarr_url']+local,{'User-Agent':USER_AGENT} if remote else {'X-Api-Key':m.config()['lidarr_key']})
         if data:
             raw,typ=data;ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[typ]
             f=folder/(key+'.'+ext)
             import tempfile
             with tempfile.NamedTemporaryFile(dir=folder,delete=False) as temp:temp.write(raw);tmp=Path(temp.name)
-            tmp.replace(f)
-            return FileResponse(f,media_type=typ)
+            tmp.replace(f);return FileResponse(f,media_type=typ)
     except (requests.RequestException,OSError):pass
+    with PHOTO_MISS_LOCK:
+        PHOTO_MISSES[key]=m.now()+300
+        while len(PHOTO_MISSES)>2000:PHOTO_MISSES.pop(next(iter(PHOTO_MISSES)))
+    return None
+
+@m.app.get('/api/v5/photo/{mid}')
+def photo(mid:str,req:Request):
+    u=m.who(req);mid=m.mbid(mid);d,_=cached(mid)
+    if prefs(u['name'])['images']=='abstract' or not d.get('photo'):return RedirectResponse(m.artwork(mid))
+    m.rate(req,'v5photo',u['name'],180,60)
+    candidates=[d['photo']]
+    if d.get('photo_provider')=='Lidarr' and not d.get('photo_overridden'):
+        candidates+=d.get('lidarr_photos',[])
+    for src in list(dict.fromkeys(candidates))[:4]:
+        response=serve_artist_source(src)
+        if response:return response
     m.err(404,'Artist image unavailable.')
 
+@m.app.get('/api/v061/secondary-photo/{mid}')
+def secondary_photo(mid:str,req:Request):
+    u=m.who(req);mid=m.mbid(mid);d,_=cached(mid)
+    if prefs(u['name'])['images']=='abstract' or d.get('photo_overridden'):m.err(404,'Artwork unavailable.')
+    m.rate(req,'v061second',u['name'],120,60)
+    result=serve_artist_source((d.get('secondary_photo') or {}).get('photo')) if d.get('secondary_photo') else None
+    if result:return result
+    m.err(404,'Artwork unavailable.')
+
+NAV_INDEX={};NAV_INDEX_LOCK=threading.Lock()
+def nav_index(req):
+    key=m.digest(req.cookies.get(m.COOKIE,''))
+    with NAV_INDEX_LOCK:
+        found=NAV_INDEX.get(key)
+        if found and found[0]>m.now():return found[1]
+    data=m.nav_user_call(req,'getArtists')
+    rows=[a for idx in m.dicts((data.get('artists') or {}).get('index')) for a in m.dicts(idx.get('artist'))]
+    with NAV_INDEX_LOCK:
+        NAV_INDEX[key]=(m.now()+300,rows)
+        for k in list(NAV_INDEX):
+            if NAV_INDEX[k][0]<=m.now():NAV_INDEX.pop(k,None)
+        while len(NAV_INDEX)>32:NAV_INDEX.pop(next(iter(NAV_INDEX)))
+    return rows
+
+def nav_candidate(req,d,index):
+    mid=d['mbid'];matches=[a for a in index if m.valid_mid(a.get('musicBrainzId'))==mid]
+    if not matches and d.get('in_lidarr') and d.get('name'):
+        # User's library may intentionally omit MusicBrainz tags. Only accept unique, exact local identities.
+        name=d['name'].casefold().strip()
+        local=[a for a in index if not a.get('musicBrainzId') and str(a.get('name','')).casefold().strip()==name]
+        try:owners=[a for a in m.dicts(m.catalog()) if str(a.get('artistName','')).casefold().strip()==name]
+        except (m.ServiceError,TypeError):owners=[]
+        if len(owners)==1 and m.valid_mid(owners[0].get('foreignArtistId'))==mid:matches=local
+    if len(matches)!=1:return None
+    a=matches[0]
+    if a.get('coverArt'):return '/api/v5/nav-art?id='+quote(str(a['coverArt']),safe='')
+    return None
 
 @m.app.post('/api/v5/metadata')
 def metadata(body:dict,req:Request):
@@ -258,6 +342,21 @@ def metadata(body:dict,req:Request):
     mids=list(dict.fromkeys(m.mbid(x) for x in ids))
     if body.get('priority') is True and len(mids)==1:enqueue(mids,priority=True)
     rows=[public_profile(mid) for mid in mids]
+    if prefs(u['name'])['images']!='abstract':
+        for row in rows:
+            d,_=cached(row['mbid'])
+            sec=d.get('secondary_photo')
+            if sec and not d.get('photo_overridden'):
+                row['secondary_image']='/api/v061/secondary-photo/'+row['mbid']
+                row['secondary_credit']={k:v for k,v in sec.items() if k!='photo'}
+            if settings()['cover_art'] and settings()['musicbrainz'] and not d.get('photo_overridden'):
+                row['album_image']='/api/v061/album-art/'+row['mbid']
+        if settings()['navidrome'] and any(r.get('in_lidarr') for r in rows):
+            try:
+                index=nav_index(req)
+                for row in rows:
+                    if row.get('in_lidarr'):row['nav_image']=nav_candidate(req,row,index)
+            except (m.ServiceError,m.HTTPException,TypeError,KeyError):pass
     if prefs(u['name'])['images']=='abstract':
         for row in rows:row['image']=None
     return {'artists':rows}
@@ -280,17 +379,22 @@ def nav_art(req:Request,id:str):
 def nav_info(mid:str,req:Request):
     u=m.who(req);mid=m.mbid(mid);m.rate(req,'v5navinfo',u['name'],20,60)
     if not settings()['navidrome']:return {}
-    a=m.find_artist(m.config(),mid) or m.lookup(m.config(),mid)
+    existing=m.find_artist(m.config(),mid);a=existing or m.lookup(m.config(),mid)
     rows=m.dicts(m.nav_user_call(req,'search3',{'query':a['artistName'],'artistCount':25,'albumCount':0,'songCount':0}).get('searchResult3',{}).get('artist'))
-    matches=[r for r in rows if m.valid_mid(r.get('musicBrainzId'))==mid] or [r for r in rows if not r.get('musicBrainzId') and str(r.get('name','')).casefold()==str(a['artistName']).casefold()]
+    matches=[r for r in rows if m.valid_mid(r.get('musicBrainzId'))==mid]
+    if not matches and existing:
+        name=str(a['artistName']).casefold().strip()
+        owners=[r for r in m.dicts(m.catalog()) if str(r.get('artistName','')).casefold().strip()==name]
+        if len(owners)==1 and m.valid_mid(owners[0].get('foreignArtistId'))==mid:
+            matches=[r for r in rows if not r.get('musicBrainzId') and str(r.get('name','')).casefold().strip()==name]
     if len(matches)!=1:return {}
     r=matches[0]
-    if not r.get('coverArt'):
-        try:r=r|m.nav_user_call(req,'getArtist',{'id':r['id']}).get('artist',{})
-        except (m.ServiceError,m.HTTPException):pass
-    info=m.nav_user_call(req,'getArtistInfo2',{'id':r['id'],'count':0}).get('artistInfo2',{})
-    return {'bio':plain(info.get('biography')),'image':'/api/v5/nav-art?id='+quote(str(r['coverArt']),safe='') if r.get('coverArt') else None,'source':'Navidrome'}
-
+    try:r=r|m.nav_user_call(req,'getArtist',{'id':r['id']}).get('artist',{})
+    except (m.ServiceError,m.HTTPException):pass
+    try:info=m.nav_user_call(req,'getArtistInfo2',{'id':r['id'],'count':0}).get('artistInfo2',{})
+    except (m.ServiceError,m.HTTPException):info={}
+    art=next((x.get('coverArt') for x in m.dicts(r.get('album')) if x.get('coverArt')),None)
+    return {'bio':plain(info.get('biography')),'image':'/api/v5/nav-art?id='+quote(str(r['coverArt']),safe='') if r.get('coverArt') else None,'album_image':'/api/v5/nav-art?id='+quote(str(art),safe='') if art else None,'source':'Navidrome'}
 
 @m.app.get('/api/v5/releases/{mid}')
 def releases(mid:str,req:Request,offset:int=0):
@@ -871,3 +975,60 @@ def live_activity(req:Request):
     except m.ServiceError:out['slskd_retained']=None
     with m.db() as c:out['requests']={r[0]:r[1] for r in c.execute('SELECT state,COUNT(*) FROM jobs GROUP BY state')}
     return out|{'note':'Independent live pipeline counts. Soularr does not provide a reliable shared request ID, so transfers are not falsely matched to individual artist requests.'}
+
+# V0.6.1: artist-associated release cover is not an artist portrait. Use exact release-group identity.
+ART_MISSES={}
+ART_LOCK=threading.Lock()
+def caa_bytes(url):
+    from urllib.parse import urljoin
+    with requests.Session() as session:
+        session.trust_env=False
+        for _ in range(5):
+            p=urlsplit(url);host=p.hostname or ''
+            if p.scheme not in ('http','https') or p.username or p.password or p.port not in (None,443) or not (host=='coverartarchive.org' or host=='archive.org' or host.endswith('.archive.org')):return None
+            url=p._replace(scheme='https').geturl()
+            with session.get(url,headers={'User-Agent':USER_AGENT},timeout=(4,7),allow_redirects=False,stream=True) as r:
+                if r.status_code in (301,302,303,307,308):
+                    if not r.headers.get('Location'):return None
+                    url=urljoin(url,r.headers['Location']);continue
+                if r.status_code!=200:return None
+                raw=bytearray()
+                for part in r.iter_content(32768):
+                    raw.extend(part)
+                    if len(raw)>4*1024*1024:return None
+                raw=bytes(raw)
+                typ='image/jpeg' if raw.startswith(b'\xff\xd8\xff') else 'image/png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else 'image/webp' if raw[:4]==b'RIFF' and raw[8:12]==b'WEBP' else None
+                return (raw,typ) if typ else None
+    return None
+
+@m.app.get('/api/v061/album-art/{mid}')
+def album_art(mid:str,req:Request):
+    u=m.who(req);mid=m.mbid(mid);d,_=cached(mid)
+    if not settings()['cover_art'] or not settings()['musicbrainz'] or prefs(u['name'])['images']=='abstract' or d.get('photo_overridden'):m.err(404,'Artwork unavailable.')
+    folder=m.DATA/'v5-images';folder.mkdir(exist_ok=True)
+    key='caa-artist-'+mid
+    for ext,typ in [('jpg','image/jpeg'),('png','image/png'),('webp','image/webp')]:
+        f=folder/(key+'.'+ext)
+        if f.is_file() and m.now()-f.stat().st_mtime<30*86400:return FileResponse(f,media_type=typ)
+    with ART_LOCK:
+        if ART_MISSES.get(mid,0)>m.now():m.err(404,'No release cover found recently.')
+    m.rate(req,'v061albumart',u['name'],35,60)
+    try:
+        data=m.public_metadata('mb','/ws/2/release-group',{'artist':mid,'fmt':'json','limit':8,'type':'album|ep|single'})
+        groups=m.dicts(data.get('release-groups'))
+        groups=sorted(groups,key=lambda x:0 if x.get('primary-type')=='Album' else 1)
+        for group in groups[:3]:
+            rid=m.valid_mid(group.get('id'))
+            if not rid:continue
+            result=caa_bytes('https://coverartarchive.org/release-group/'+rid+'/front-250')
+            if result:
+                raw,typ=result;ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[typ]
+                import tempfile
+                with tempfile.NamedTemporaryFile(dir=folder,delete=False) as temp:temp.write(raw);tmp=Path(temp.name)
+                dest=folder/(key+'.'+ext);tmp.replace(dest)
+                return FileResponse(dest,media_type=typ)
+    except (m.ServiceError,requests.RequestException,OSError,ValueError):pass
+    with ART_LOCK:
+        ART_MISSES[mid]=m.now()+3600
+        while len(ART_MISSES)>2000:ART_MISSES.pop(next(iter(ART_MISSES)))
+    m.err(404,'No release cover found.')
