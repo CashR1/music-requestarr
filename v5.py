@@ -41,7 +41,7 @@ PREF = dict(images='real', genres='', country='', decade='', popularity='any', s
             title='', favorite='', sections=None, motion=True)
 PHOTO_HOSTS = {'upload.wikimedia.org','assets.fanart.tv','images.fanart.tv','www.theaudiodb.com','theaudiodb.com',
                'artwork.lidarr.audio','images.lidarr.audio','cdn.lidarr.audio','images.plex.tv'}
-USER_AGENT = 'MusicRequestarr/0.5.0 (https://github.com/CashR1/music-requestarr)'
+USER_AGENT = 'MusicRequestarr/0.6.0 (https://github.com/CashR1/music-requestarr)'
 SECTIONS = DEFAULT['homepage']
 LOG = logging.getLogger('music-requestarr.v5')
 

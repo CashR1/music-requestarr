@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 (alpha)
+
+- Full desktop sidebar and mobile menu; administrator-only Music Stack, Wanted management, Issue center, Singles, System logs and Automation rules.
+- Wanted classification from mounted Soularr state, reversible artist monitoring None and single album pauses, opt-in repeated-failure album pausing, snapshots, queue guards and audit.
+- Background filesystem scanner for one-track folder candidates, tag problems, missing artwork, duplicate hints and unreadable headers.
+- Preview and apply Singles metadata, optional safe file consolidation, backups and undo with explicit write enablement.
+- Service health, storage warning, daily queue snapshots, classified log progress, searchable audit and integration history. Existing v0.5 UI and database retained.
+- See FEATURES-v0.6.md and UPGRADE.md for requirements and limitations.
+
 ## 0.5.0 (alpha)
 
 - Real artist photos, attributed biographies, MusicBrainz facts, artist profile redesign, related-artist network and release-group artwork/availability. Persistent metadata and bounded raster image cache, admin provider switches/tests and image/biography corrections. Keep all 300 original fallback artworks.

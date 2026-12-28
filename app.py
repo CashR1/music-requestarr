@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.5.0'
+VERSION = '0.6.0'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -257,6 +257,9 @@ def eligible(a,p):
 def begin_job(cfg,j):
     p=validate_profile(cfg); mid=j['mbid']; a=find_artist(cfg,mid)
     if a:
+        # Respect an explicit V0.6 artist pause; restore it from the admin dashboard first.
+        with db() as c:
+            if c.execute("SELECT 1 FROM v6_pauses WHERE kind='artist' AND ident=?",(a['id'],)).fetchone(): raise ServiceError('Artist monitoring is paused by an administrator. Restore monitoring in Wanted management first.')
         # Do not alter quality, tags, path or folder for existing artists.
         a.update(monitored=True,monitorNewItems='all',metadataProfileId=cfg['metadata_id'])
         lid(cfg,'artist/'+str(a['id']),'PUT',data=a)
@@ -320,8 +323,9 @@ def worker(stop):
 async def lifespan(app):
     init(); stop=threading.Event(); t=threading.Thread(target=worker,args=(stop,),daemon=True); t.start()
     maintenance=threading.Thread(target=v5.maintenance,args=(stop,),daemon=True); maintenance.start()
+    stack=threading.Thread(target=v6.maintenance,args=(stop,),daemon=True); stack.start()
     yield
-    stop.set(); t.join(timeout=2); maintenance.join(timeout=2)
+    stop.set(); t.join(timeout=2); maintenance.join(timeout=2); stack.join(timeout=2)
 
 app=FastAPI(title='Music Requestarr',version=VERSION,docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.mount('/static',StaticFiles(directory=BASE/'static'),name='static')
@@ -833,7 +837,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.5.0 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.6.0 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
@@ -1077,3 +1081,6 @@ def clear_listening(body:dict,req:Request):
 # Register additive v0.5 routes and schema after the existing application.
 import v5
 SCHEMA += v5.SCHEMA
+
+import v6
+SCHEMA += v6.SCHEMA

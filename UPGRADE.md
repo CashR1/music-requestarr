@@ -1,3 +1,43 @@
+# Upgrade from v0.5.0 to v0.6.0
+
+1. Back up the **existing** Music Requestarr persistent volume and your music dataset (TrueNAS snapshot is recommended). Existing accounts, credentials, request history, preferences and achievements are preserved by additive database tables. Keep the old app name, port and named volume.
+2. Extract this archive into your existing GitHub Desktop repository (preserve its .git folder). Commit and push. Verify the Test workflow succeeds and publish tag/release `v0.6.0`. Wait for the Publish container workflow and verify the image exists before redeploying.
+3. Edit the existing TrueNAS Custom App YAML. Change the image to:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.6.0
+   ```
+
+   Keep all your current configuration, secrets and volume names. The image is not published by this source archive; GHCR publishing occurs when your repository workflow finishes.
+4. For new dashboards, add these environment settings to your existing environment block:
+
+   ```yaml
+   MUSIC_LIBRARY_ROOT: /music
+   MUSIC_LIBRARY_WRITE_ENABLED: "false"
+   SOULARR_DATA_DIR: /soularr-data
+   TAGGER_LOG_PATH: /tagger-data/tagger.log
+   ```
+
+   Append optional bind mounts to the existing service volumes list, replacing the examples with your actual dataset paths (inspect TrueNAS Apps settings or container mounts through the web shell):
+
+   ```yaml
+   - /mnt/YOUR_POOL/YOUR_MUSIC_DATASET:/music:ro
+   - /mnt/YOUR_POOL/YOUR_SOULARR_DATA:/soularr-data:ro
+   - /mnt/YOUR_POOL/YOUR_TAGGER_LOG_DIRECTORY:/tagger-data:ro
+   ```
+
+   The music mount must expose Artist/Album/Track folders directly under /music. Soularr data should contain search_attempts.json and (where supported) failed_imports.json and soularr.log. The Music Tagger mount is optional; set TAGGER_LOG_PATH to the actual mounted log filename. Mount these read-only, not the Docker socket. The app container runs as UID/GID 10001 and needs read access; review dataset ACLs rather than granting broad write permission. A private VPN_HEALTH_URL can optionally be configured in the environment. Set TZ to the same timezone as Soularr for accurate cooldown display.
+5. Redeploy and sign in again. Open Music Stack, Wanted management, Music Tagger / Singles and Automation rules. First run a read-only scan. Review matches. For each artist pause, verify the intended artist and the saved snapshot. Note that artist None also disables future monitoring. Restore through the dashboard before re-requesting that artist.
+6. For **explicit** single repairs, only after making and verifying your dataset backup, change the music bind mount from :ro to :rw and set MUSIC_LIBRARY_WRITE_ENABLED to "true". Ensure the container UID has necessary dataset permissions. Redeploy; open a candidate and preview. Pause Music Tagger and other processes that might modify files, and make sure the Lidarr queue is empty. Confirm one repair, check Navidrome tags and Lidarr's record before more repairs. Physical moves are optional and leave sidecars/original directories untouched. Original backups stay under /data/v6-repair-backups and consume storage. Undo is available while the repaired file is unchanged. Put the mount back in read-only mode when not needed.
+7. Set automatic unmonitoring only if desired: it is off by default, uses real failed-attempt evidence and never automatically disables a whole artist. The actual Soularr retry interval remains managed through Soularr config. Daily scan is off by default, daily snapshots on.
+8. If the new portal fails, redeploy v0.5.0 without deleting the data volume. **Rolling back the app does not undo any Lidarr monitoring changes or filesystem repairs.** Restore those through v0.6 before downgrading or use your verified dataset/database backups. Keep v0.6 repair backups private.
+
+The optional mounts are not required for the standard request portal. UI, API and log coverage varies by service version. See FEATURES-v0.6.md for exact scope and safeguards.
+
+---
+
+## Older upgrade reference
+
 # Upgrade from v0.4.0 to v0.5.0
 
 1. Keep your current TrueNAS app, name, port and named volume. Do not uninstall the old app or delete the volume.

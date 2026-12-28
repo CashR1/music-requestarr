@@ -72,7 +72,7 @@ try:
             page.get_by_role('button',name='Save preferences').click();page.get_by_text('Saved preferences',exact=True).wait_for()
             navbtn('Community').click();page.get_by_text('Listener showcases',exact=True).wait_for();page.get_by_label('Club name').fill('Test club');page.get_by_label('Description',exact=True).last.fill('Discovery fans');page.get_by_role('button',name='Create club').click();page.get_by_role('heading',name='Test club').wait_for()
             navbtn('Settings').click();page.get_by_role('button',name='Save station settings').wait_for();page.get_by_label('Server announcement').fill('Welcome listeners');page.get_by_role('button',name='Save station settings').click();page.get_by_text('Station settings saved',exact=True).wait_for()
-            navbtn('Activity').click();page.get_by_text('Acquisition pipeline',exact=True).wait_for()
+            navbtn('System activity').click();page.get_by_text('Acquisition pipeline',exact=True).wait_for()
             page.set_viewport_size({'width':390,'height':844});page.get_by_role('button',name='Menu',exact=True).click();navbtn('Discover').click();page.get_by_text('Welcome listeners',exact=True).wait_for()
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'mobile horizontal overflow'
             if '--screenshots' in sys.argv:page.screenshot(path=str(ROOT.parent/'v05-mobile-preview.png'),full_page=True)

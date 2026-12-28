@@ -8,9 +8,20 @@ services:
       SETUP_TOKEN: "${SETUP_TOKEN:?Generate a setup token in .env first}"
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       DATA_DIR: /data
+      MUSIC_LIBRARY_ROOT: /music
+      MUSIC_LIBRARY_WRITE_ENABLED: "false"
+      SOULARR_DATA_DIR: /soularr-data
+      TAGGER_LOG_PATH: /tagger-data/tagger.log
+      # VPN_HEALTH_URL: http://YOUR_PRIVATE_HEALTH_ENDPOINT
       TZ: "${TZ:-UTC}"
     volumes:
       - music_requests_data:/data
+      # Optional: replace with your actual TrueNAS dataset paths.
+      # - /mnt/YOUR_POOL/YOUR_MUSIC_DATASET:/music:ro
+      # - /mnt/YOUR_POOL/YOUR_SOULARR_DATA:/soularr-data:ro
+      # - /mnt/YOUR_POOL/YOUR_TAGGER_LOG_DIRECTORY:/tagger-data:ro
+      # To apply single repairs: change /music:ro to /music:rw and
+      # set MUSIC_LIBRARY_WRITE_ENABLED: "true". Keep other mounts read-only.
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
