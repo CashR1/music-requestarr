@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 
 from fastapi import Request
 import app as m
+import fileops
 
 LOG = logging.getLogger('music-requestarr.stack')
 SCHEMA = """
@@ -390,7 +391,7 @@ def repair_one(row,move,actor):
     if shutil.disk_usage(backups).free < p.stat().st_size*2:m.err(409,'Insufficient backup storage.')
     # Preserve original bytes; publish only after verification. Never overwrite another track.
     try:
-        shutil.copy2(p,backup);shutil.copy2(p,tmp)
+        fileops.copy_file(p,backup);fileops.copy_file(p,tmp)
     except OSError:
         tmp.unlink(missing_ok=True);backup.unlink(missing_ok=True);m.err(409,'Could not create a complete repair backup. No source changes made.')
     record={'path':row['path'],'destination':preview['destination'],'backup':backup.name,'actor':actor,'ts':m.now(),'status':'prepared'}
@@ -455,7 +456,7 @@ def undo_route(body:dict,req:Request):
         if not backup.is_file():m.err(409,'Original backup unavailable.')
         p.parent.mkdir(exist_ok=True);tmp=p.parent/('.mr-undo-'+rid+p.suffix)
         try:
-            shutil.copy2(backup,tmp)
+            fileops.copy_file(backup,tmp)
             if p==dest:os.replace(tmp,p)
             else:
                 os.link(tmp,p)

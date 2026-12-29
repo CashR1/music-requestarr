@@ -67,15 +67,24 @@ def groups(req:Request,kind:str='',q:str='',artist:str='',album:str='',offset:in
             data=[json.loads(x[0]) for x in c.execute('SELECT body FROM v7_issues'+clause+" AND json_extract(body,'$.path') IN ("+','.join('?' for _ in paths)+") ORDER BY json_extract(body,'$.path'),id",(*args,*paths))] if paths else []
             number=c.execute("SELECT COUNT(DISTINCT json_extract(body,'$.path')) FROM v7_issues"+clause,args).fetchone()[0]
             return {'counts':counts,'total':total,'groups':[],'rows':data,'group_total':number,'offset':offset,'limit':25}
-        # Hierarchy queries only read paths and kinds, not full issue JSON into Python.
-        records=c.execute("SELECT json_extract(body,'$.path') AS p, COUNT(*) AS n FROM v7_issues"+clause+' GROUP BY p',args)
-        buckets={}
-        for path,n in records:
+        # Aggregate issue kinds at song level; exact genre combinations use the
+        # indexed full values. Limit displayed group summaries to the current page.
+        records=c.execute("SELECT json_extract(body,'$.path') AS p,json_extract(body,'$.kind') AS k,COUNT(*) AS n, CASE WHEN json_extract(body,'$.kind') IN ('incorrect genres','missing genres','inconsistent genres') THEN (SELECT json_extract(f.body,'$.values.genre') FROM v7_files f WHERE f.path=json_extract(v7_issues.body,'$.path')) END AS vals FROM v7_issues"+clause+' GROUP BY p,k',args)
+        buckets={};seen=defaultdict(set);genre_seen=defaultdict(set);genre_counts=defaultdict(Counter)
+        for path,k,n,vals in records:
             key=album_folder(path) if artist else path.split('/')[0]
-            d=buckets.setdefault(key,{'path':key,'name':'Loose tracks' if artist and key==artist else key.split('/')[-1],'issues':0,'songs':0})
-            d['issues']+=n;d['songs']+=1
+            d=buckets.setdefault(key,{'path':key,'name':'Loose tracks' if artist and key==artist else key.split('/')[-1],'issues':0,'songs':0,'kinds':{}})
+            d['issues']+=n;d['kinds'][k]=d['kinds'].get(k,0)+n
+            if path not in seen[key]:seen[key].add(path);d['songs']+=1
+            if k in m.v75.GENRE_KINDS and path not in genre_seen[key]:
+                genre_seen[key].add(path);genre_counts[key][m.v75.genre_label(m.v75.genre_values(vals))]+=1
         ordered=sorted(buckets.values(),key=lambda d:(-d['issues'],d['name'].casefold()))
-        return {'counts':counts,'total':total,'groups':ordered[offset:offset+40],'rows':[],'group_total':len(ordered),'offset':offset,'limit':40}
+        page=ordered[offset:offset+40]
+        for d in page:
+            d['genre_summary']=[{'label':g,'tracks':n} for g,n in genre_counts[d['path']].most_common(3)]
+            # Exact local folder artwork first, cached exact artist photo otherwise.
+            d['artwork']='/api/v75/group-art?path='+m.v75.quote_path(d['path'])
+        return {'counts':counts,'total':total,'groups':page,'rows':[],'group_total':len(ordered),'offset':offset,'limit':40}
 
 def strong_local(values,minimum=3):
     n=sum(values.values())

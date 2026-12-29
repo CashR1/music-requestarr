@@ -1,3 +1,13 @@
+# v0.7.5
+
+- Handle a restricted chmod on newly created repair files without dropping capabilities, changing the dataset ACL, or silently ignoring real write/rename failures.
+- Check actual temporary-file write and replacement access; record permission differences and repair stages.
+- Stop a bulk repair after three consecutive permission failures; preview and retry unresolved unchanged files, without repeating completed repairs.
+- Show group-level issue counts and exact current genre values, contextual repair actions, approved-genre choices, selection, and inline issue details.
+- Separate moving already-tagged Singles, changing the Singles album tag only, and both operations; recheck singleton folders and destination conflicts.
+- Move File Explorer into Music Stack; collapse log sections and embed active repair details and recent tag changes.
+- Keep existing user roles, configuration, data volume, write guard and backup policies.
+
 # v0.7.4
 
 - Count complete genre values per track, with disjoint approved, mapped, unknown, multiple and missing groups.

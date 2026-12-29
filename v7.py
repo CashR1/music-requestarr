@@ -8,6 +8,7 @@ import app as m
 import v6 as v
 import v5
 import genre_rules as gr
+import fileops
 from functools import lru_cache
 
 LOG=logging.getLogger('music-requestarr.tagger')
@@ -362,7 +363,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False):
                 genre_enabled=s['missing_genre'] if genre_kind=='missing genres' else s['genre']
                 invalid=not t['genre'].strip() or t['genre'] not in s['genres'] or len(info['values']['genre'])>1
                 if genre_enabled and invalid:
-                    issues.append(issue(genre_kind,rel,info,'Genre is empty.' if genre_kind=='missing genres' else 'Genre outside approved list or multiple values.',suggested={'genre':edits['genre']} if 'genre' in edits else {},genre_source=genre_source if 'genre' in edits else ''))
+                    issues.append(issue(genre_kind,rel,info,'Genre is empty.' if genre_kind=='missing genres' else 'Genre outside approved list or multiple values.',suggested={'genre':edits['genre']} if 'genre' in edits else {},genre_source=genre_source if 'genre' in edits else '',genre_values=info['values']['genre']))
                 elif genre_mismatch:
                     issues.append(issue('inconsistent genres',rel,info,'Genre differs from the dominant approved album genre.',suggested={'genre':preferred},genre_source='Album majority; review recommended'))
                 if any(k!='genre' for k in edits) or remove or s['missing_title_album'] and (not t['title'] or not t['album']):
@@ -431,16 +432,21 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False):
         if apply and new_only and not m.v73.repair_allowed(s):stats['deferred']=len(planned);stats['message']='Automatic repair window closed; new-file repairs remain queued.'
         if apply and s['enabled'] and s['auto_apply'] and v.write_enabled() and not stats['error_count'] and (not new_only or m.v73.repair_allowed(s)):
             stats.update(status='running',phase='Applying automatic repairs',phase_done=0,phase_total=min(250,len(planned)));progress(True)
+            permission_streak=0
             for i,plan in enumerate(planned[:250],1):
                 if cancelled():return finish_cancel()
                 stats.update(current=plan['path'],phase_done=i)
                 try:
-                    repair(plan,'automatic tagger',manual=False);stats['repaired']+=1
+                    repair(plan,'automatic tagger',manual=False);stats['repaired']+=1;permission_streak=0
                     with m.db() as c:
                         c.execute('DELETE FROM v73_pending_auto WHERE path=?',(plan['path'],));c.execute('DELETE FROM v73_pending_genre WHERE path=?',(plan['path'],))
                 except Exception as e:
-                    stats['deferred']=stats.get('deferred',0)+1;stats['last_deferred']=str(getattr(e,'detail','File could not be safely edited.'))[:250]
+                    stats['deferred']=stats.get('deferred',0)+1;stats['last_deferred']=str(getattr(e,'detail',e))[:250]
                     log_deferred(plan['path'],stats['last_deferred'])
+                    permission_streak=permission_streak+1 if fileops.permission_error(e) else 0
+                    if permission_streak>=3:
+                        stats.update(status='partial',message='Stopped automatic repairs after 3 consecutive filesystem permission errors. Check permissions before retrying.',deferred=stats.get('deferred',0)+min(250,len(planned))-i)
+                        break
                 progress()
             stats['remaining_plans']=max(0,len(planned)-250)
             if stats['repaired']:
@@ -517,7 +523,7 @@ def inspect_plan(body):
         if not singleton(p):m.err(409,'Folder does not contain exactly one audio file.')
         artist=p.relative_to(v.music_root()).parts[0]
         locks=obj('v7_manual',body['path'],{}) or {};conf=settings()
-        defaults={k:artist for k in ('artist','albumartist') if conf[k] and k not in locks}
+        defaults={} if body.get('preserve_artist') is True else {k:artist for k in ('artist','albumartist') if conf[k] and k not in locks}
         changes=defaults|changes|{'album':'Singles'}
         dest=v.safe_path(str(Path(artist)/'Singles'/p.name))
         if dest.exists():m.err(409,'Destination exists. Review duplicate first.')
@@ -538,7 +544,7 @@ def repair(body,actor,manual=True):
     from mutagen import File
     plan=inspect_plan(body)
     if body.get('signature')!=plan['signature']:m.err(409,'Preview the current file first.')
-    p=safe_file(plan['path']);guard(p);dest=v.safe_path(plan['destination']);rid=uuid.uuid4().hex
+    p=safe_file(plan['path']);guard(p);fileops.check_parent(p);dest=v.safe_path(plan['destination']);rid=uuid.uuid4().hex
     folder=m.DATA/'v7-repair-backups';folder.mkdir(mode=0o700,exist_ok=True)
     mode=m.v73.backup_mode(plan['path'],plan['move'],settings())
     backup=folder/(rid+('.tags.json' if mode=='metadata' else p.suffix)) if mode!='none' else None
@@ -546,9 +552,14 @@ def repair(body,actor,manual=True):
     size=p.stat().st_size
     if shutil.disk_usage(p.parent).free<size or mode=='full' and shutil.disk_usage(folder).free<size:m.err(409,'Insufficient space for backup and copy.')
     record=plan|{'id':rid,'backup':backup.name if backup else None,'backup_mode':mode,'backup_bytes':0,'actor':actor,'ts':m.now(),'status':'prepared','old_manual':obj('v7_manual',plan['path'],{})}
+    published=False;stage='creating repair backup'
+    active={'status':'running','actor':actor,'path':plan['path'],'destination':plan['destination'],'before':{k:plan['current_values'].get(k,[]) for k in plan['changes']},'changes':plan['changes'],'remove':plan['remove'],'started':m.now(),'stage':stage}
+    def live(stage):
+        active['stage']=stage;put('v7_runtime','active-repair',active)
+    live(stage)
     try:
         if mode=='full':
-            shutil.copy2(p,backup)
+            fileops.copy_file(p,backup)
             record['backup_sha256']=digest_file(backup)
         elif mode=='metadata':
             from mutagen.flac import FLAC
@@ -558,9 +569,11 @@ def repair(body,actor,manual=True):
             if shutil.disk_usage(folder).free<len(snapshot):m.err(409,'Insufficient space for metadata backup.')
             backup.write_bytes(snapshot);record['backup_sha256']=digest_file(backup)
         if backup:record['backup_bytes']=backup.stat().st_size
-        shutil.copy2(p,tmp)
+        stage='preparing temporary audio copy';live(stage)
+        record['permissions']=fileops.copy_file(p,tmp)
         if (mode=='full' and digest_file(tmp)!=record['backup_sha256']) or signature(p)!=plan['signature']:raise ValueError('Backup integrity or source verification failed.')
         put('v7_repairs',rid,record)
+        stage='editing temporary audio metadata';live(stage)
         raw=File(tmp)
         for key in plan['remove']:
             if key in raw:del raw[key]
@@ -569,18 +582,25 @@ def repair(body,actor,manual=True):
         if easy.tags is None:easy.add_tags()
         for key,val in plan['changes'].items():easy[key]=[val]
         easy.save()
+        stage='verifying temporary audio metadata';live(stage)
         verified=safe_audio_info(tmp)
         if any(verified['values'].get(k)!=[val] for k,val in plan['changes'].items()) or any(k in verified['extra'] for k in plan['remove']):raise ValueError('Tag verification failed.')
+        record['permissions'].update(fileops.replacement_info(p,tmp))
+        if record['permissions'].get('acl_compatible') and int(record['permissions']['replacement_mode'],8)&0o077&~int(record['permissions']['source_mode'],8):
+            raise fileops.OperationError('verifying access to the edited file',PermissionError(1,'Refusing to broaden file permissions'))
         if signature(p)!=plan['signature']:raise ValueError('Original changed during repair.')
         guard(p)
-        if dest==p:os.replace(tmp,p)
+        stage='publishing verified audio';live(stage)
+        if dest==p:fileops.operation('replacing the original audio file',os.replace,tmp,p)
         else:
-            dest.parent.mkdir(exist_ok=True)
+            fileops.operation('creating Singles folder',dest.parent.mkdir,exist_ok=True)
             if dest.parent.is_symlink():raise ValueError('Unsafe destination')
-            os.link(tmp,dest)
-            try:p.unlink()
-            except OSError:dest.unlink();raise
+            fileops.operation('publishing Singles destination',os.link,tmp,dest)
+            try:fileops.operation('removing original after verified move',p.unlink)
+            except OSError:
+                fileops.operation('rolling back Singles destination',dest.unlink);raise
             tmp.unlink(missing_ok=True)
+        published=True
         record.update(status='complete',after=signature(dest));put('v7_repairs',rid,record)
         lock=dict(record['old_manual'] or {})
         if manual:
@@ -596,13 +616,24 @@ def repair(body,actor,manual=True):
             conf['mappings'][gr.normalize(plan['current']['genre'])]=plan['changes']['genre']
             put('v7_settings',1,validate_settings({'mappings':conf['mappings']},conf))
         verified['signature']=record['after'];mark_changed(plan['path'],plan['destination'],verified)
-        m.v74.events([('repair',plan['path'],{'message':'Metadata repaired','actor':actor,'changes':{k:{'before':plan['current_values'].get(k,[]),'after':[val]} for k,val in plan['changes'].items()},'destination':plan['destination'],'removed':plan['remove']})]);v.audit(actor,'metadata repaired',plan['path'])
+        m.v74.events([('repair',plan['path'],{'message':'Metadata repaired','actor':actor,'changes':{k:{'before':plan['current_values'].get(k,[]),'after':[val]} for k,val in plan['changes'].items()},'destination':plan['destination'],'removed':plan['remove'],'permissions':record['permissions']})]);v.audit(actor,'metadata repaired',plan['path'])
         put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()})
+        active.update(status='complete',finished=m.now(),stage='Completed',permissions=record['permissions']);put('v7_runtime','active-repair',active)
         return record
     except Exception as e:
-        tmp.unlink(missing_ok=True)
+        # A verified original with no published replacement needs no orphan backup.
+        # Keep the backup if source state cannot be proven, or a move may have published.
+        try:tmp.unlink(missing_ok=True)
+        except OSError:pass
+        try:
+            if backup and not published and signature(p)==plan['signature'] and (dest==p or not dest.exists()):
+                backup.unlink(missing_ok=True);record.update(backup=None,backup_bytes=0)
+        except OSError:pass
+        if isinstance(e,OSError) and not isinstance(e,fileops.OperationError):e=fileops.OperationError(stage,e)
         record.update(status='review',error=str(getattr(e,'detail',e))[:250]);put('v7_repairs',rid,record)
-        raise
+        active.update(status='failed',stage=stage,finished=m.now(),error=record['error']);put('v7_runtime','active-repair',active)
+        m.v74.events([('repair error',plan['path'],{'message':record['error'],'actor':actor,'stage':stage})])
+        raise e
 
 def quarantine(body,actor):
     p=safe_file(body.get('path'));peer=safe_file(body.get('keep'))
@@ -614,7 +645,7 @@ def quarantine(body,actor):
     rid=uuid.uuid4().hex;folder=m.DATA/'v7-repair-backups';folder.mkdir(mode=0o700,exist_ok=True);backup=folder/(rid+p.suffix)
     record={'id':rid,'path':body['path'],'destination':None,'backup':backup.name,'actor':actor,'status':'prepared','ts':m.now(),'keep':body['keep'],'old_manual':obj('v7_manual',body['path'],{})}
     if shutil.disk_usage(folder).free<p.stat().st_size*2:m.err(409,'Not enough backup space.')
-    shutil.copy2(p,backup);record['backup_sha256']=digest_file(backup)
+    fileops.copy_file(p,backup);record['backup_sha256']=digest_file(backup)
     if digest_file(p)!=record['backup_sha256']:m.err(409,'Backup verification failed; source retained.')
     put('v7_repairs',rid,record)
     if signature(p)!=info['signature'] or signature(peer)!=other['signature']:m.err(409,'File changed during backup. No file removed.')
@@ -643,7 +674,7 @@ def undo_repair(ident,actor):
             from mutagen.flac import FLAC
             if dest!=original or not dest or dest.suffix.lower()!='.flac':m.err(409,'Unsupported metadata restoration.')
             snapshot=json.loads(backup.read_text())
-            shutil.copy2(dest,tmp);audio=FLAC(tmp)
+            fileops.copy_file(dest,tmp);audio=FLAC(tmp)
             if audio.tags is not None:audio.tags.clear()
             if snapshot['tags'] is not None:
                 if audio.tags is None:audio.add_tags()
@@ -652,7 +683,7 @@ def undo_repair(ident,actor):
             check=FLAC(tmp);expected=snapshot['tags'] or []
             if list(check.tags or [])!=[tuple(x) for x in expected]:raise ValueError('Metadata restore verification failed.')
             if signature(dest)!=record['after']:m.err(409,'Repaired file changed during undo.')
-        else:shutil.copy2(backup,tmp)
+        else:fileops.copy_file(backup,tmp)
         if dest==original:os.replace(tmp,original)
         else:
             os.link(tmp,original)
@@ -677,7 +708,7 @@ def rescan(req=None):
         if not entry:return False
         data=m.call(entry[1],'/rest/startScan.view','POST',form=entry[2]).get('subsonic-response',{})
         if data.get('status')!='ok':return False
-    put('v7_runtime','rescan_pending',{'pending':False,'updated':m.now()});return True
+    put('v7_runtime','rescan_pending',{'pending':False,'updated':m.now()});m.v74.events([('sync','',{'message':'Navidrome accepted library rescan request.'})]);return True
 
 def process_job():
     if not WORK_LOCK.acquire(False):return False
@@ -694,9 +725,14 @@ def process_job():
                     job.update(m.v72.run_batch(job))
                 elif job['kind']=='scan':results=[scan_library(full=body.get('full',False),apply=body.get('apply',False),only=body.get('only'),new_only=body.get('new_only',False))]
                 elif job['kind']=='repair':
+                    permission_streak=0
                     for item in body['items']:
-                        try:results.append(repair(item,job['actor']))
-                        except Exception as e:errors.append({'path':item.get('path'),'error':str(getattr(e,'detail',e))[:250]})
+                        try:results.append(repair(item,job['actor']));permission_streak=0
+                        except Exception as e:
+                            errors.append({'path':item.get('path'),'error':str(getattr(e,'detail',e))[:250]})
+                            permission_streak=permission_streak+1 if fileops.permission_error(e) else 0
+                            if permission_streak>=3:
+                                job['message']='Stopped after 3 consecutive filesystem permission errors.';break
                 elif job['kind']=='quarantine':results=[quarantine(body,job['actor'])]
                 elif job['kind']=='undo':results=[undo_repair(body['id'],job['actor'])]
                 else:raise ValueError('Unknown maintenance job.')
@@ -717,6 +753,8 @@ def maintenance(stop):
         for r in c.execute("SELECT id,body FROM v7_jobs WHERE json_extract(body,'$.status')='running'").fetchall():
             d=json.loads(r[1]);d.update(status='interrupted',finished=m.now(),errors=[{'error':'Application restarted. Review any prepared repair before retrying.'}]);c.execute('UPDATE v7_jobs SET body=? WHERE id=?',(json.dumps(d),r[0]))
     with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled',body='{}' WHERE state='running'")
+    active=obj('v7_runtime','active-repair',{}) or {}
+    if active.get('status')=='running':put('v7_runtime','active-repair',active|{'status':'interrupted','finished':m.now()})
     if state().get('status')=='running':put('v7_runtime','scan',state()|{'status':'interrupted','finished':m.now(),'message':'Application restarted during scan.'})
     if stop.wait(8):return
     last_probe=0

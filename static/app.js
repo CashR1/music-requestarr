@@ -1,7 +1,7 @@
 'use strict';
 const main=document.querySelector('#main'),nav=document.querySelector('#nav'),account=document.querySelector('#account');
 let boot={},view='discover',timer=null,noticeTimer=null;
-const E=(tag,attrs={},...kids)=>{const n=document.createElement(tag);for(const [k,v] of Object.entries(attrs)){if(k.startsWith('on'))n.addEventListener(k.slice(2),v);else if(k==='class')n.className=v;else if(k==='checked'||k==='disabled')n[k]=!!v;else if(v!==null&&v!==undefined)n.setAttribute(k,String(v));}for(const k of kids.flat(Infinity)){if(k!==null&&k!==undefined)n.append(k instanceof Node?k:document.createTextNode(String(k)));}return n;};
+const E=(tag,attrs={},...kids)=>{const n=document.createElement(tag);for(const [k,v] of Object.entries(attrs)){if(k.startsWith('on'))n.addEventListener(k.slice(2),v);else if(k==='class')n.className=v;else if(k==='checked'||k==='disabled'||k==='open'||k==='hidden')n[k]=!!v;else if(v!==null&&v!==undefined)n.setAttribute(k,String(v));}for(const k of kids.flat(Infinity)){if(k!==null&&k!==undefined)n.append(k instanceof Node?k:document.createTextNode(String(k)));}return n;};
 const clear=(n,...kids)=>{n.replaceChildren(...kids.flat(Infinity).filter(k=>k!==null&&k!==undefined&&k!==false));if(n.id==='main'&&typeof v74SectionTabs==='function'){const tabs=v74SectionTabs(view);if(tabs)n.prepend(tabs)}};const text=(tag,s,cl='')=>E(tag,{class:cl},s);
 const btn=(s,fn,cl='',disabled=false)=>E('button',{type:'button',class:cl,disabled,onclick:fn},s);
 const msg=(s,bad=false)=>E('div',{class:'callout'+(bad?' error':'')},s);

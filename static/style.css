@@ -321,3 +321,29 @@ textarea[aria-label="JSON connection editor"]{font-family:ui-monospace,monospace
 .v74-genre-row small{display:block}
 #tagger-activity{scroll-margin-top:1rem}
 @media(max-width:760px){.v74-genre-row{grid-template-columns:minmax(0,1fr)}.v74-tabs button{flex-basis:8rem}.v74-genre-tabs button{flex-basis:8rem}.v74-genre-row .actions button{flex:1 1 8rem}}
+
+/* v0.7.5: contextual issue groups, artwork and collapsible live system logs. */
+.v75-group{display:block}
+.v75-group-head{display:flex;justify-content:space-between;align-items:center;gap:14px;min-width:0}
+.v75-group .v73-group-title{flex:1 1 16rem}
+.v75-group .v73-folder-symbol{position:relative;overflow:hidden;border-radius:5px;color:var(--blue);width:52px;height:52px}
+.v75-group .v73-folder-symbol img{position:absolute;inset:0;height:100%;width:100%;object-fit:cover;background:var(--white)}
+.v75-group-actions{flex:0 1 auto;min-width:0}
+.v75-group-actions select{width:auto;max-width:15rem;min-width:0}
+.v75-kind-chips,.v75-genre-values{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.v75-genre-values>span{border:1px solid var(--line);border-radius:4px;padding:3px 8px;overflow-wrap:anywhere}
+.v75-group-breakdown{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.v75-issue-block{padding:10px 0;border-top:1px solid var(--line);min-width:0}
+.v75-issue-block h4{margin:4px 0 8px}
+.v75-log-section{margin:12px 0;min-width:0}
+.v75-log-section>summary{font-size:1.15rem;font-weight:650;cursor:pointer}
+.v75-log-section[open]>summary{padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.v75-inner-log{padding:10px 0;border-bottom:1px solid var(--line)}
+.v75-live{padding:12px;border:1px solid var(--line);border-radius:6px;margin-bottom:12px;min-width:0}
+@media(max-width:820px){
+ .v75-group-head{flex-direction:column;align-items:stretch}
+ .v75-group .v73-group-title{flex:0 1 auto}
+ .v75-group-actions{display:flex;flex-wrap:wrap;justify-content:flex-start}
+ .v75-group-actions select{max-width:100%;flex:1 1 10rem}
+ .v75-group .v75-group-actions button{flex:1 0 auto}
+}

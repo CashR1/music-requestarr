@@ -1,3 +1,21 @@
+# Upgrade from v0.7.4 to v0.7.5
+
+1. Extract the source ZIP over your repository, preserving .git. Commit and push, create tag v0.7.5, and wait for CI and GHCR publishing.
+2. Preserve the existing TrueNAS configuration, /data volume, music mount, keys, UID and ACL. Change only:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.7.5
+   ```
+
+3. Keep the existing write-enabled mount and MUSIC_LIBRARY_WRITE_ENABLED setting for repairs. The new copy routine handles chmod denial on a new temporary file without requiring root, granting extra capabilities, or stripping ACLs.
+4. In Automatic Tagger, open permission diagnostics and test a representative affected file. This uses disposable files, not the original audio. Then repair one genre and one already-tagged single. Confirm their resulting paths/tags and read access by Navidrome/Lidarr before running bulk jobs.
+5. Select previously failed v0.7.4 findings again using Library Fixes. New failed jobs store a retry selection. The retry preview skips changed or resolved files and must be confirmed.
+6. Review the collapsible Live Automatic Tagger and errors sections under System Activity > System logs. File Explorer is in Music Stack.
+
+No full scan or data migration reset is required. A fresh preview scan is optional. Existing tag backup choices remain unchanged. Physical moves and quarantine still require full backups. See FEATURES-v0.7.5.md for ACL and Singles limitations.
+
+---
+
 # Upgrade from v0.7.3 to v0.7.4
 
 1. Extract the new source ZIP over your existing repository, keeping its .git folder. Commit and push, then create release tag v0.7.4. Wait for the GHCR publish workflow.

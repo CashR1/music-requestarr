@@ -75,12 +75,28 @@ async function v6Issues(singles){
   filter.oninput=kind.onchange=()=>{offset=0;load()};await Promise.all([loadStatus(),load(),loadHistory()]);loadService();if(view===page)timer=setInterval(loadStatus,3000);
 }
 async function v6Logs(){
-  const box=E('div',{},skeleton()),filter=E('input',{type:'search',placeholder:'Filter service, event, artist, release or date','aria-label':'Filter logs'});
-  clear(main,v6Heading('System logs','Classified log events and recent Lidarr history. Raw logs, peer names and service credentials stay private.'),E('div',{class:'filterbar'},filter,btn('Refresh',v6Logs)),box);
-  try{const [d,audit]=await Promise.all([api('/v6/overview'),api('/admin/audit').catch(()=>[])]);if(view!=='logs')return;
-    function render(){const q=filter.value.toLowerCase(),matches=(...v)=>v.join(' ').toLowerCase().includes(q),rows=Array.isArray(audit)?audit:audit.events||[];clear(box,...Object.entries(d.logs).map(([k,l])=>v6Panel(k,l.available?text('p','Last log '+v6Time(l.updated),'meta'):msg('Optional log mount not available.'),v6Table(['Event','Date','Progress'],l.events.filter(r=>matches(k,r.event,r.date)).map(r=>[r.event,r.date||'—',r.percent==null?'—':r.percent+'%'])))),v6Panel('Lidarr history',v6Table(['Artist','Release','Event','Date'],d.history.events.filter(r=>matches('Lidarr',r.artist,r.title,r.event,r.date)).map(r=>[r.artist,r.title,r.event,r.date]))),v6Panel('Administration audit',v6Table(['Actor','Action','Target','Date'],rows.filter(r=>matches(r.actor,r.action,r.target)).map(r=>[r.actor,r.action,r.target,v6Time(r.ts)]))))}
-    filter.oninput=render;render();
-  }catch(e){if(view==='logs')clear(box,msg(e.message,true))}
+  const tagger=E('div',{},skeleton()),jobsBox=E('div',{},skeleton()),errorsBox=E('div',{},skeleton()),servicesBox=E('div',{},skeleton()),historyBox=E('div',{},skeleton()),syncBox=E('div',{},skeleton()),auditBox=E('div',{},skeleton()),filter=E('input',{type:'search',placeholder:'Filter service, event, artist, release or date','aria-label':'Filter logs'});
+  const section=(title,body,open=false)=>E('details',{class:'panel v75-log-section',open},text('summary',title),body);
+  let serviceData=null,audit=[],active=false,lastService='',liveBusy=false,lastJobs='',lastErrors='',ticks=0;
+  clear(main,v6Heading('System logs','Live native tagger activity, classified service events, and recent history.'),E('div',{class:'filterbar'},filter,btn('Refresh logs',()=>{loadServices(true);loadLive(true)})),
+      section('Automatic Tagger · Live',tagger,true),section('Maintenance jobs',jobsBox),section('Repair errors and permissions',errorsBox),section('Download pipeline / service logs',servicesBox),section('Lidarr library and import history',historyBox),section('Library synchronization',syncBox),section('Administration audit',auditBox));
+  const mounted=()=>tagger.isConnected&&view==='logs',match=(...v)=>v.join(' ').toLowerCase().includes(filter.value.toLowerCase());
+  function renderServices(){
+    if(!serviceData||!mounted())return;const d=serviceData;
+    const open=new Map([...servicesBox.querySelectorAll('details[data-key]')].map(el=>[el.dataset.key,el.open]));
+    clear(servicesBox,...Object.entries(d.logs||{}).map(([k,l])=>E('details',{class:'v75-inner-log','data-key':k,open:open.get(k)||false},text('summary',k+' · '+(l.available?'Available':'Not mounted')),l.available?text('p','Last log '+v6Time(l.updated),'meta'):msg('Optional log mount not available.'),v6Table(['Event','Date','Progress'],l.events.filter(r=>match(k,r.event,r.date)).map(r=>[r.event,r.date||'—',r.percent==null?'—':r.percent+'%'])))));
+    clear(historyBox,v6Table(['Artist','Release','Event','Date'],(d.history?.events||[]).filter(r=>match('Lidarr',r.artist,r.title,r.event,r.date)).map(r=>[r.artist,r.title,r.event,r.date])));
+    clear(auditBox,v6Table(['Actor','Action','Target','Date'],audit.filter(r=>match(r.actor,r.action,r.target)).map(r=>[r.actor,r.action,r.target,v6Time(r.ts)])));
+  }
+  async function loadServices(force=false){if(active||!mounted())return;active=true;try{const [d,rows]=await Promise.all([api('/v6/overview'),api('/admin/audit').catch(()=>[])]);if(!mounted())return;const stamp=JSON.stringify([d.logs,d.history,rows]);if(force||stamp!==lastService){lastService=stamp;serviceData=d;audit=Array.isArray(rows)?rows:rows.events||[];renderServices()}}catch(e){if(mounted())clear(servicesBox,msg(e.message,true))}finally{active=false}}
+  async function loadLive(force=false){if(liveBusy||!mounted())return;liveBusy=true;try{
+    const [d,errors,sync]=await Promise.all([api('/v75/live'),api('/v74/events?kind=repair%20error'),api('/v74/events?kind=sync')]);if(!mounted())return;
+    clear(syncBox,v6Flag(d.rescan_pending?'Navidrome refresh pending':'No pending refresh'),...sync.rows.filter(x=>match(x.body.message)).map(x=>E('div',{class:'v71-log'},text('strong',x.body.message),text('small',v6Time(x.ts),'meta'))),!sync.rows.length?msg('No confirmed refresh requests recorded since this update.'):null,btn('Request Navidrome rescan',e=>busy(e.currentTarget,async()=>{await api('/v7/rescan',{});toast('Navidrome rescan requested');loadLive(true)})));const a=JSON.stringify(d.jobs),b=JSON.stringify(errors);if(force||a!==lastJobs){lastJobs=a;clear(jobsBox,btn('Open Job Queue',()=>show('jobs')),...d.jobs.filter(j=>match(j.kind,j.actor,j.status)).map(j=>E('div',{class:'v71-log'},E('div',{class:'v6-line'},text('strong',j.kind),v6Flag(j.status)),text('p',j.actor+' · '+v6Time(j.created),'meta'),j.progress?text('p',j.progress.done+' / '+j.progress.total+' checked · '+j.progress.succeeded+' complete · '+j.progress.failed+' failed','meta'):null,j.message?msg(j.message,true):null)),!d.jobs.length?msg('No jobs recorded.'):null)}
+    if(force||b!==lastErrors){lastErrors=b;clear(errorsBox,btn('Check permissions',v71Diagnostics),...errors.rows.filter(x=>match(x.path,x.body.message)).map(x=>E('div',{class:'v71-log'},text('strong',x.path,'v7-path'),text('p',x.body.message,'meta'),text('small',v6Time(x.ts),'meta'))),!errors.rows.length?msg('No repair errors recorded since this update. Older failed jobs are in Job Queue.'):null)}
+  }catch(e){if(mounted())clear(errorsBox,msg(e.message,true))}finally{liveBusy=false}}
+  filter.oninput=()=>{renderServices();loadLive(true)};
+  const [loadTagger]=await Promise.all([v74MountTagActivity(tagger),loadServices(true),loadLive(true)]);
+  if(mounted())timer=setInterval(()=>{loadTagger();loadLive();if(++ticks%10===0)loadServices()},3000)
 }
 async function v6Rules(){
   clear(main,v6Heading('Automation rules','Configure review thresholds and opt-in maintenance. Existing audio is never deleted by automated rules.'),skeleton());
