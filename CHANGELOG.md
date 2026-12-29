@@ -1,3 +1,12 @@
+# v0.7.2
+
+- Inline Yes, fix / No, dismiss controls with current and proposed tags and explicit single-file move destinations.
+- Select all matching issues across pages, with exclusions, batch previews, approved-genre validation, progress, cancellation and reversible backups.
+- Separate missed-Singles folder and album-tag findings; multi-file folders require manual review.
+- Independently configurable duplicate, quality and missing artwork checks; collapsed full metadata editor.
+- Stat-only new-file watcher with incremental scans, retry protection and a coalesced scan after repairs.
+- Responsive layout and more informative invalid-response errors. Existing settings and data remain intact.
+
 # v0.7.1
 
 - Resilient, cancellable scanning with live phase progress, permission diagnostics, partial index retention and bounded retry scheduling.

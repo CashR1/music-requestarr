@@ -1,3 +1,20 @@
+# Upgrade from v0.7.1 to v0.7.2
+
+1. Back up your existing Requestarr data volume and snapshot the music dataset. Stop the standalone tagger if it is still running.
+2. Extract this source ZIP into your existing GitHub Desktop repository, preserving .git. Commit, push, and publish release tag `v0.7.2`. Wait for CI and GHCR publishing.
+3. Keep all existing environment variables, volumes, ports and credentials. Update only the image line:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.7.2
+   ```
+
+   The ZIP contains source, not a published container image. Existing data and settings are retained by additive migration.
+4. In Automatic Tagger, enable the tagger and Watch new and changed files, then save. Automatic writes remain separately configurable. Disable duplicate, low-quality, and missing artwork checks independently if desired. Run a preview scan.
+5. In Library Fixes, select a category and use Yes, fix, No, dismiss, or Select all matching. Confirm the batch preview, especially single-file folders and backup space. Actual repairs still require permission to modify your music dataset, the :rw music mount, and MUSIC_LIBRARY_WRITE_ENABLED: 'true'.
+6. Follow job progress and review repair history, failed items, and undo under Tagger Activity. See FEATURES-v0.7.2.md for exact behavior and limits.
+
+---
+
 # Upgrade from v0.7.0 to v0.7.1
 
 1. Back up the existing Requestarr /data volume (including the repair-backups and artwork directories) and take a snapshot of the music dataset. Stop the standalone music tagger before turning on automatic edits.

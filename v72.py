@@ -1,0 +1,261 @@
+"""Inline issue decisions, immutable bulk plans, and change-triggered scans."""
+import json, logging, os, time, uuid, re, shutil
+from pathlib import Path
+from fastapi import Request
+import app as m
+import v7 as t
+import v6 as v
+
+LOG=logging.getLogger('music-requestarr.bulk')
+SCHEMA="""
+CREATE TABLE IF NOT EXISTS v72_plans(id TEXT PRIMARY KEY, actor TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS v72_plans_state ON v72_plans(state,created);
+CREATE INDEX IF NOT EXISTS v72_issues_path ON v7_issues(json_extract(body,'$.path'));
+CREATE INDEX IF NOT EXISTS v72_issues_kind ON v7_issues(json_extract(body,'$.kind'));
+CREATE INDEX IF NOT EXISTS v72_repairs_time ON v7_repairs(json_extract(body,'$.ts'));
+"""
+KINDS={'missed singles','incorrect genres','metadata','duplicates','low quality','corrupted audio','missing artwork'}
+SWITCHES={'missed singles':'singles','incorrect genres':'genre','duplicates':'duplicates','low quality':'quality','corrupted audio':'corrupt','missing artwork':'missing_art'}
+
+def enabled_kinds(s=None):
+    s=s or t.settings()
+    return KINDS-{kind for kind,key in SWITCHES.items() if not s[key]}
+
+def filter_sql(kind='',q='',s=None):
+    active=sorted(enabled_kinds(s))
+    clause=" WHERE id NOT IN (SELECT id FROM v71_dismissed) AND json_extract(body,'$.kind') IN ("+','.join('?' for _ in active)+") AND (?='' OR json_extract(body,'$.kind')=?) AND (?='' OR instr(lower(json_extract(body,'$.path')),?)>0)"
+    return clause,(*active,kind,kind,q[:200].casefold(),q[:200].casefold())
+
+def active_counts(c,s=None):
+    clause,args=filter_sql(s=s)
+    return dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues"+clause+" GROUP BY 1",args))
+
+def inline_plan(row,conf,genre='',move_singles=True,locks=None):
+    """Only use saved scanner suggestions. Unknown values are never invented."""
+    path=row.get('path','');sig=row.get('signature');kind=row.get('kind')
+    if kind not in enabled_kinds(conf) or not row.get('repairable') or not isinstance(sig,list) or len(sig)!=2:return None
+    if kind not in ('missed singles','incorrect genres','metadata'):return None
+    changes=dict(row.get('suggested') or {});remove=list(row.get('remove') or [])
+    move=False;tags=row.get('tags') or {}
+    if kind=='incorrect genres':
+        if not changes.get('genre') and genre:changes={'genre':genre}
+        changes={k:x for k,x in changes.items() if k=='genre' and x in conf['genres']}
+    elif kind=='missed singles':
+        parts=Path(path).parts
+        if len(parts)!=3:return None
+        inside=parts[1].casefold()=='singles'
+        # Legacy rows are still safe: repair rechecks one-file source + signature.
+        if row.get('single_reason')=='tagged outside multi-file folder':return None
+        move=not inside and move_singles
+        changes={'album':'Singles'}
+        # Do not override administrator's previous explicit artist identities.
+        if conf['artist'] and not (locks or {}).get('artist'):changes['artist']=parts[0]
+        if conf['albumartist'] and not (locks or {}).get('albumartist'):changes['albumartist']=parts[0]
+    changes={k:x for k,x in changes.items() if k in t.TAG_KEYS and isinstance(x,str) and x.strip() and len(x)<=300 and not any(ord(c)<32 for c in x) and (k!='genre' or x in conf['genres'])}
+    if kind!='missed singles' and not changes and not remove:return None
+    if kind=='missed singles' and not move and tags.get('album','').casefold()=='singles':return None
+    return {'path':path,'signature':sig,'changes':changes,'remove':remove,'move':move,'source_ids':[row['id']]}
+
+def selection(body,c,conf):
+    kind=body.get('kind','');q=body.get('q','')
+    if not isinstance(kind,str) or kind and kind not in KINDS or not isinstance(q,str) or len(q)>200:m.err(400,'Invalid selection filter.')
+    all_rows=body.get('all') is True
+    ids=body.get('ids',[]);excluded=body.get('exclude',[])
+    for arr in (ids,excluded):
+        if not isinstance(arr,list) or len(arr)>10000 or any(not isinstance(x,str) or not re.fullmatch('[a-f0-9]{32}',x) for x in arr):m.err(400,'Invalid issue selection.')
+    ids=set(ids);excluded=set(excluded)
+    if not all_rows and not ids:m.err(400,'Select at least one issue.')
+    clause,args=filter_sql(kind,q,conf)
+    if not all_rows and len(ids)<=500:
+        clause+=' AND id IN ('+','.join('?' for _ in ids)+')';args=(*args,*sorted(ids))
+    selected=[]
+    for r in c.execute('SELECT id,body FROM v7_issues'+clause+' ORDER BY json_extract(body,\'$.path\'),id',args):
+        if (all_rows and r[0] not in excluded) or (not all_rows and r[0] in ids):selected.append(json.loads(r[1]))
+    return selected
+
+@m.app.post('/api/v72/plan')
+def create_plan(body:dict,req:Request):
+    u=m.who(req,True);conf=t.settings()
+    action=body.get('action','fix');genre=body.get('genre','')
+    if action not in ('fix','dismiss'):m.err(400,'Unknown issue action.')
+    if not isinstance(genre,str) or genre and genre not in conf['genres']:m.err(400,'Choose an approved genre.')
+    if action=='fix' and not v.write_enabled():m.err(409,'Music library writes are disabled.')
+    move=body.get('move_singles',True) is True
+    with m.db() as c:
+        rows=selection(body,c,conf)
+        locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
+    if not rows:m.err(409,'No matching active issues. Refresh first.')
+    plans=[];skipped=0
+    if action=='dismiss':
+        plans=[{'id':r['id'],'path':r['path'],'signature':r.get('signature')} for r in rows]
+    else:
+        grouped={};conflicts=set()
+        for r in rows:
+            p=inline_plan(r,conf,genre,move,locks.get(r['path'],{}))
+            if not p:skipped+=1;continue
+            prior=grouped.get(p['path'])
+            if prior:
+                if p['signature']!=prior['signature'] or any(k in prior['changes'] and prior['changes'][k]!=x for k,x in p['changes'].items()):
+                    conflicts.add(p['path']);continue
+                prior['changes'].update(p['changes']);prior['remove']=sorted(set(prior['remove']+p['remove']));prior['move']|=p['move'];prior['source_ids']+=p['source_ids']
+            else:grouped[p['path']]=p
+        plans=[p for k,p in grouped.items() if k not in conflicts]
+        skipped=len(rows)-sum(len(p['source_ids']) for p in plans)
+    ident=uuid.uuid4().hex
+    estimated=sum(int(p['signature'][0]) for p in plans if action=='fix' and str(p['signature'][0]).isdigit())
+    summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,'backup_bytes':estimated,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3]}
+    if not plans:return summary|{'id':None}
+    with m.db() as c:
+        c.execute("DELETE FROM v72_plans WHERE state='draft' AND created<?",(m.now()-900,))
+        c.execute("DELETE FROM v72_plans WHERE id IN (SELECT id FROM v72_plans WHERE actor=? AND state='draft' ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 8)",(u['name'],))
+        c.execute("DELETE FROM v72_plans WHERE state IN ('done','cancelled') AND created<?",(m.now()-86400,))
+        c.execute("INSERT INTO v72_plans VALUES(?,?,?,'draft',?)",(ident,u['name'],m.now(),json.dumps({'summary':summary,'items':plans})))
+    return summary
+
+@m.app.post('/api/v72/apply')
+def apply(body:dict,req:Request):
+    u=m.who(req,True);ident=body.get('id')
+    if body.get('confirm') is not True or not isinstance(ident,str):m.err(400,'Confirm selection.')
+    # Consume the snapshot and create its job in one transaction; no double submissions.
+    with t.JOB_LOCK,m.db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row=c.execute('SELECT * FROM v72_plans WHERE id=?',(ident,)).fetchone()
+        if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
+        data=json.loads(row['body']);summary=data['summary']
+        if summary['action']=='fix' and not v.write_enabled():m.err(409,'Music library writes are disabled.')
+        if c.execute("SELECT COUNT(*) FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running')").fetchone()[0]>=200:m.err(409,'Maintenance queue is full.')
+        job={'id':uuid.uuid4().hex,'kind':'bulk '+summary['action'],'actor':u['name'],'status':'queued','created':m.now(),'body':{'plan':ident,'total':summary['eligible'],'selected':summary['selected'],'skipped':summary['skipped'],'backup_bytes':summary['backup_bytes']}}
+        c.execute('INSERT INTO v7_jobs VALUES(?,?)',(job['id'],json.dumps(job)))
+        c.execute("UPDATE v72_plans SET state='queued' WHERE id=?",(ident,))
+    return job
+
+def still_active(c,ident,signature,conf):
+    row=c.execute('SELECT body FROM v7_issues WHERE id=? AND id NOT IN (SELECT id FROM v71_dismissed)',(ident,)).fetchone()
+    if not row:return None
+    d=json.loads(row[0])
+    if d.get('signature')!=signature or d['kind'] not in enabled_kinds(conf):return None
+    return d
+
+def run_batch(job):
+    ident=job['body']['plan']
+    with m.db() as c:
+        r=c.execute('SELECT body,state FROM v72_plans WHERE id=?',(ident,)).fetchone()
+        if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
+        data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
+    action=data['summary']['action'];items=data['items'];errors=[];done=failed=0;checked=0;last=0;conf=t.settings()
+    def progress(force=False):
+        nonlocal last
+        if force or time.monotonic()-last>=0.8:
+            job.update(progress={'done':checked,'total':len(items),'succeeded':done,'failed':failed},errors=errors[:30])
+            t.put('v7_jobs',job['id'],job);last=time.monotonic()
+    try:
+        for p in items:
+            if t.SCAN_CANCEL.is_set():break
+            checked+=1
+            try:
+                if action=='dismiss':
+                    with m.db() as c:
+                        d=still_active(c,p['id'],p.get('signature'),conf)
+                        if not d:m.err(409,'Issue changed or was already resolved.')
+                        d.update(actor=job['actor'],ts=m.now())
+                        c.execute('INSERT OR REPLACE INTO v71_dismissed VALUES(?,?)',(p['id'],json.dumps(d)))
+                else:
+                    with m.db() as c:
+                        if not all(still_active(c,x,p['signature'],conf) for x in p['source_ids']):m.err(409,'Issue changed or was already resolved.')
+                    # Existing repair() rechecks the file signature, confirmed move, ACL,
+                    # import queue, backup space and metadata before atomically publishing.
+                    t.repair(p,job['actor'])
+                done+=1
+            except Exception as e:
+                failed+=1
+                reason=str(getattr(e,'detail',e))[:250]
+                if len(errors)<30:errors.append({'path':p.get('path',''),'error':reason})
+                if action=='fix' and 'Insufficient space' in reason:break
+                if action=='fix' and any(x in reason for x in ('Lidarr queue is active','Cannot verify Lidarr queue','Request is currently importing','Read-only mode')):break
+            progress()
+    finally:
+        progress(True)
+        with m.db() as c:
+            # Completed file changes have their own durable repair record. Release large plan payload.
+            c.execute("UPDATE v72_plans SET state='done',body=? WHERE id=?",(json.dumps({'summary':data['summary']}),ident))
+        if action=='fix' and done:t.put('v7_runtime','quick-refresh',{'pending':True,'updated':m.now()})
+    return {'status':'cancelled' if t.SCAN_CANCEL.is_set() else 'partial' if done and (failed or checked<len(items)) else 'failed' if failed or checked<len(items) else 'complete','progress':{'done':checked,'total':len(items),'succeeded':done,'failed':failed},'errors':errors,'finished':m.now()}
+
+def change_probe(root):
+    """Stat-only inventory. No tags, artwork, duplicate detection or file writes."""
+    with m.db() as c:
+        indexed={r[0]:[r[1],r[2]] for r in c.execute("SELECT path,json_extract(body,'$.signature[0]'),json_extract(body,'$.signature[1]') FROM v7_files")}
+    seen=set();changed=0;errors=0
+    def error(e):
+        nonlocal errors
+        errors+=1
+    for directory,dirs,files in os.walk(root,followlinks=False,onerror=error):
+        folder=Path(directory)
+        dirs[:]=[name for name in dirs if not name.startswith('.') and not (folder/name).is_symlink()]
+        if folder==root:continue
+        for name in files:
+            p=folder/name
+            if name.startswith('.') or p.suffix.lower() not in v.AUDIO:continue
+            try:
+                if p.is_symlink():continue
+                rel=p.relative_to(root).as_posix();seen.add(rel)
+                if t.signature(p)!=indexed.get(rel):changed+=1
+            except OSError:errors+=1
+    missing=len(set(indexed)-seen)
+    return {'changed':changed,'missing':missing,'errors':errors,'checked':m.now(),'seen':len(seen)}
+
+def auto_scan_tick(last_probe):
+    conf=t.settings();scan=t.state();now=m.now();root=v.music_root()
+    if not root:return last_probe
+    with m.db() as c:
+        if c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running') LIMIT 1").fetchone():return last_probe
+    pending=t.obj('v7_runtime','quick-refresh',{}) or {}
+    if pending.get('pending') and now-pending.get('updated',now)>=4:
+        try:t.job_enqueue('scan','repair refresh',{'full':False,'apply':False});t.put('v7_runtime','quick-refresh',{'pending':False,'updated':now})
+        except m.HTTPException:pass
+        return last_probe
+    if not m.config() or not conf['enabled'] or not (conf['watch_changes'] or conf['scheduled_scan']):return last_probe
+    elapsed=now-(scan.get('finished') or 0)
+    backoff=min(3600,60*2**min(6,scan.get('failure_streak',0))) if scan.get('failure_streak') else 0
+    if scan.get('status')=='cancelled':backoff=max(backoff,300)
+    if elapsed<backoff:return last_probe
+    # Settings changes also invalidate prior issue suggestions even if file bytes are unchanged.
+    stamp=json.dumps(conf,sort_keys=True)
+    scanned=t.obj('v7_runtime','scan-config',{}) or {}
+    reason=None
+    if not scan.get('finished') or scanned.get('value')!=stamp:reason='Initial or configuration change'
+    elif conf['scheduled_scan'] and elapsed>=conf['interval_minutes']*60:reason='Scheduled scan'
+    elif conf['auto_apply'] and (scan.get('remaining_plans') or scan.get('deferred')) and elapsed>=300:reason='Deferred repairs'
+    elif conf['watch_changes'] and time.monotonic()-last_probe>=60:
+        last_probe=time.monotonic()
+        try:probe=change_probe(root)
+        except OSError:probe={'checked':now,'changed':0,'missing':0,'errors':1,'seen':0}
+        t.put('v7_runtime','watch',probe)
+        if probe['changed'] or probe['missing'] or probe['errors']:reason='Library files changed or inaccessible'
+    if reason:
+        try:t.job_enqueue('scan','automatic tagger',{'full':False,'apply':conf['auto_apply'],'reason':reason})
+        except m.HTTPException:pass
+    return last_probe
+
+@m.app.get('/api/v72/watch')
+def watch(req:Request):
+    m.who(req,True);s=t.settings();return {'enabled':s['enabled'] and s['watch_changes'],'interval':60,'last':t.obj('v7_runtime','watch',{}) or {}}
+
+@m.app.get('/api/v72/jobs-summary')
+def jobs_summary(req:Request):
+    m.who(req,True)
+    with m.db() as c:
+        return [dict(r) for r in c.execute("SELECT id,json_extract(body,'$.status') AS status,json_extract(body,'$.kind') AS kind,json_extract(body,'$.finished') AS finished FROM v7_jobs ORDER BY rowid DESC LIMIT 200")]
+
+@m.app.post('/api/v72/restore-dismissed')
+def restore_dismissed(body:dict,req:Request):
+    u=m.who(req,True)
+    if body.get('confirm') is not True:m.err(400,'Confirm restoration.')
+    if not t.WORK_LOCK.acquire(False):m.err(409,'Wait for the active maintenance job.')
+    try:
+        with m.db() as c:
+            count=c.execute('SELECT COUNT(*) FROM v71_dismissed').fetchone()[0]
+            c.execute('DELETE FROM v71_dismissed')
+        v.audit(u['name'],'dismissed issues restored',str(count))
+        return {'restored':count}
+    finally:t.WORK_LOCK.release()

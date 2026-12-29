@@ -1,4 +1,4 @@
-# Music Requestarr v0.7.1
+# Music Requestarr v0.7.2
 
 **Native metadata engine and artwork manager.** Read [V0.7 features and limits](FEATURES-v0.7.md) and [upgrade instructions](UPGRADE.md) before deployment. The built-in tagger is disabled by default; preview scanning works with a read-only music mount. Stop the old Music Tagger before enabling writes.
 
@@ -8,12 +8,16 @@
 
 Search for an artist, request the entire eligible discography, and keep future releases monitored. Listeners use their existing Navidrome accounts; administrators control access, quotas and approvals. The interface uses paper-and-ink styling, an editorial grid, configurable accents, ASCII-inspired styling and 300 locally generated abstract artworks.
 
-**Status:** v0.7.1 alpha. See [V0.7.1 features](FEATURES-v0.7.1.md) and [upgrade instructions](UPGRADE.md). Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
+**Status:** v0.7.2 alpha. See [V0.7.2 features](FEATURES-v0.7.2.md) and [upgrade instructions](UPGRADE.md). Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
 
 ![v0.1 Discover screen with demonstration data](docs/discover.png)
 
 [First-run setup preview](docs/setup.png)
 
+
+## What's new in v0.7.2
+
+Inline fixes, select-all across filtered issue categories, safe background bulk jobs, explicit Singles folder and tag findings, optional duplicate/quality/artwork checks, a collapsed full metadata editor and incremental new-file detection. See [V0.7.2 features](FEATURES-v0.7.2.md).
 
 ## What's new in v0.6.1
 

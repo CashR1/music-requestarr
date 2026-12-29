@@ -49,12 +49,12 @@ try:
             page.get_by_role('checkbox',name='Normalize genres').check();page.get_by_role('button',name='Save configuration').click()
             page.screenshot(path=str(ROOT.parent/'v071-tagger-preview.png'))
             nav('Library Fixes').click();page.get_by_role('button',name='Incorrect genres · 1').click()
-            page.get_by_role('button',name='Review fix').first.click();page.get_by_role('heading',name='Review file').wait_for()
+            page.get_by_role('button',name='Edit details').first.click();page.get_by_role('heading',name='Review file').wait_for()
             page.get_by_role('combobox',name='Genre',exact=True).select_option('Emo')
             page.get_by_role('button',name='Preview changes').click();page.get_by_role('heading',name='Review proposed changes').wait_for()
             page.screenshot(path=str(ROOT.parent/'v071-fixes-preview.png'))
             page.get_by_role('button',name='Queue repair').click();page.get_by_text('Queued for repair.',exact=True).wait_for()
-            v.process_job();assert v.safe_audio_info(file)['tags']['genre']=='Emo'
+            v.process_job();assert v.safe_audio_info(file)['tags']['genre']=='Emo';page.get_by_role('button',name='Close',exact=True).click()
             nav('Tagger Activity').click();page.get_by_role('heading',name='Recent file changes').wait_for()
             page.get_by_text('Emo',exact=True).wait_for()
             nav('Job Queue').click();page.get_by_text('complete',exact=True).wait_for()
@@ -67,9 +67,10 @@ try:
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), 'mobile connection overflow'
                 page.get_by_role('button',name='Menu').click();nav('Library Fixes').click();page.get_by_role('heading',name='Library Fixes').wait_for()
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), 'mobile overflow'
-                page.get_by_role('button',name='Review fix').first.click();page.get_by_role('heading',name='Review file').wait_for()
+                page.get_by_role('button',name='Edit details').first.click();page.get_by_role('heading',name='Review file').wait_for()
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), 'mobile repair editor overflow'
                 if size['width']==390:page.screenshot(path=str(ROOT.parent/'v071-mobile-preview.png'))
+                page.get_by_role('button',name='Close',exact=True).click()
             T.login('listener');page.reload();page.get_by_role('button',name='Menu').click();page.get_by_role('button',name='Discover',exact=True).wait_for();assert page.locator('#nav').get_by_role('button',name='Automatic Tagger',exact=True).count()==0
             assert not errors,errors
             print('V0.7.1 browser passed: settings, genre edits, queue, file explorer, artwork, Ctrl+K, sidebar, mobile 390/360, listener restrictions.')

@@ -7,7 +7,7 @@ const btn=(s,fn,cl='',disabled=false)=>E('button',{type:'button',class:cl,disabl
 const msg=(s,bad=false)=>E('div',{class:'callout'+(bad?' error':'')},s);
 const statusTag=s=>E('span',{class:'tag '+(s==='monitored'||s==='in Lidarr · monitored'?'good':s==='failed'||s==='rejected'?'bad':'warn')},s.replaceAll('_',' '));
 function toast(s){const t=document.querySelector('#toast');t.textContent=s;t.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>t.hidden=true,6500);}
-async function api(path,body){const r=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{'X-Music-Requests':'1',...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),credentials:'same-origin',cache:'no-store'});let d;try{d=await r.json()}catch{throw Error('Server returned an invalid response.');}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Request failed.');return d;}
+async function api(path,body){const r=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{'X-Music-Requests':'1',...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),credentials:'same-origin',cache:'no-store'});let d;try{d=await r.json()}catch{throw Error('Server returned a non-JSON response (HTTP '+r.status+'). Check the Job Queue or container logs.');}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Request failed.');return d;}
 async function busy(button,fn){button.disabled=true;try{await fn()}catch(e){toast(e.message)}finally{button.disabled=false}}
 const ascii=String.raw`       .----------------------.
        |    / SIGNAL / 001    |

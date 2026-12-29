@@ -249,3 +249,31 @@ textarea[aria-label="JSON connection editor"]{font-family:ui-monospace,monospace
  .v71-log .v6-table{min-width:0}
  .v7-fix-layout,.v7-config-grid{min-width:0}
 }
+
+/* V0.7.2 inline decisions and category-wide selection */
+.v72-toolbar{display:grid;gap:10px;margin:12px 0 18px;padding:14px;border:1px solid var(--line,#454b57);background:var(--panel,#202630);min-width:0}
+.v72-toolbar>input,.v72-toolbar select{width:100%;min-width:0}
+.v72-toolbar .actions{margin:0;flex-wrap:wrap}
+.v72-bulk-options,.v72-check-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:center}
+.v72-check-grid{grid-template-columns:repeat(3,minmax(0,1fr));margin:10px 0}
+.v72-checks{border:1px solid var(--line,#454b57);padding:12px;min-width:0;margin:12px 0}
+.v72-checks summary{cursor:pointer;font-weight:600}
+.v72-selected-count{margin-left:auto;font-size:.9rem}
+.v72-issue{display:grid;gap:7px;min-width:0;margin:0 0 10px}
+.v72-issue p{margin:0;overflow-wrap:anywhere}
+.v72-checked{border-color:var(--accent,#91a9f5);box-shadow:inset 3px 0 var(--accent,#91a9f5)}
+.v72-diff{display:grid;gap:0;border:1px solid var(--line,#454b57);min-width:0;margin:4px 0}
+.v72-diff-row{display:grid;grid-template-columns:minmax(80px,1fr) minmax(0,2fr) 18px minmax(0,2fr);gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line,#454b57);overflow-wrap:anywhere}
+.v72-diff-row:last-child{border-bottom:0}
+.v72-before{opacity:.8}
+.v72-after{color:var(--accent,#91a9f5)}
+.v72-destination,.v72-unknown{display:grid;gap:4px;min-width:0;padding:10px;border:1px solid var(--line,#454b57);overflow-wrap:anywhere}
+.v72-unknown select{width:100%;min-width:0}
+@media(max-width:700px){
+ .v72-bulk-options,.v72-check-grid{grid-template-columns:minmax(0,1fr)}
+ .v72-selected-count{margin-left:0;width:100%}
+ .v72-diff-row{grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr);gap:5px}
+ .v72-diff-row>small{grid-column:1/-1;text-transform:capitalize}
+ .v72-issue .actions{flex-wrap:wrap}
+ .v72-toolbar{padding:10px}
+}

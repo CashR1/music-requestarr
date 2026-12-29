@@ -9,6 +9,7 @@ v7Progress=function(s){
     E('div',{class:'v6-metrics'},v6Stat('Files checked',s.files??0,s.total!=null?s.total+' discovered':''),v6Stat('Elapsed',v71Duration(s.elapsed)),v6Stat('Remaining (metadata phase)',eta==null?'—':v71Duration(eta)),v6Stat('Folders',s.folders||0),v6Stat('Issues',s.issues||0),v6Stat('Files repaired',s.repaired||0),v6Stat('Skipped / errors',s.error_count||s.skipped||0),v6Stat('Retained previous entries',s.retained||0)),
     text('p',s.current||('Last finished: '+v6Time(s.finished)),'v7-path'),running?btn('Cancel scan',e=>busy(e.currentTarget,async()=>{const jobs=await api('/v7/jobs');const j=jobs.find(x=>x.kind==='scan'&&x.status==='running');if(!j){toast('No cancellable scan job.');return}await api('/v7/jobs/cancel',{id:j.id});toast('Cancellation requested; waiting for a safe stop.')})):null,
     s.message?msg(s.message,s.status==='failed'):null,s.last_deferred?msg('Deferred: '+s.last_deferred):null,
+    s.watch?.checked?text('p','File watcher last checked '+v6Time(s.watch.checked)+' · '+s.watch.changed+' changed / '+s.watch.missing+' missing paths','meta'):null,
     s.errors?.length?E('details',{open:s.status==='failed'},text('summary','Skipped paths ('+s.error_count+')'),...s.errors.map(x=>E('div',{class:'v71-log'},text('strong',x.path,'v7-path'),text('p',x.reason,'meta')))):null,
     !s.mounted?msg('Mount your music dataset at /music.'):null,!s.write_enabled?msg('Read-only mode: scans and previews work without writing.'):null,s.rescan_pending?msg('Navidrome refresh pending.'):null,
     E('div',{class:'actions'},btn('Check permissions',v71Diagnostics),btn('Tagger Activity',()=>show('tagactivity'))));
@@ -40,7 +41,7 @@ async function v71TagActivity(){
 v7Map.tagactivity=v71TagActivity;
 async function v71Dismissed(){
   const box=E('div',{},skeleton());v5Dialog('Dismissed issues',box);
-  async function load(){try{const rows=await api('/v71/dismissed');clear(box,...rows.map(r=>E('div',{class:'v71-log'},v6Flag(r.kind),text('strong',r.path,'v7-path'),v7Action('Restore issue',async()=>{await api('/v71/dismiss',{id:r.id,restore:true});toast('Issue restored. Scan again if necessary.');load()}))),!rows.length?msg('No dismissed issues.'):null)}catch(e){clear(box,msg(e.message,true))}}await load();
+  async function load(){try{const rows=await api('/v71/dismissed');clear(box,rows.length?v7Action('Restore all dismissed issues',async()=>{if(!confirm('Restore every dismissed issue, including those not shown here?'))return;const d=await api('/v72/restore-dismissed',{confirm:true});toast(d.restored+' issues restored');load()}):null,...rows.map(r=>E('div',{class:'v71-log'},v6Flag(r.kind),text('strong',r.path,'v7-path'),v7Action('Restore issue',async()=>{await api('/v71/dismiss',{id:r.id,restore:true});toast('Issue restored. Scan again if necessary.');load()}))),!rows.length?msg('No dismissed issues.'):null)}catch(e){clear(box,msg(e.message,true))}}await load();
 }
 async function v71Connections(){
   clear(main,v6Heading('Settings / Connections','Manage service addresses and API keys. Existing secrets are never displayed.'),skeleton());

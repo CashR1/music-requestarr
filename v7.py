@@ -310,9 +310,19 @@ def scan_library(full=False,apply=False,only=None,refresh=False):
                     if s['corrupt']:issues.append(issue('corrupted audio',rel,info,info['error']))
                     continue
                 edits,remove=plan_for(rel,info,s,consensus,hints,manual_locks)
-                is_single=s['singles'] and (singleton(p) or p.parent.name.casefold()=='singles' and t['album'].casefold()!='singles')
-                if is_single:
-                    issues.append(issue('missed singles',rel,info,'One audio file in its release folder or inconsistent Singles tag. Confirm before moving.',suggested={'album':'Singles','artist':Path(rel).parts[0],'albumartist':Path(rel).parts[0]}))
+                inside_singles=len(Path(rel).parts)==3 and p.parent.name.casefold()=='singles'
+                tagged_single=t['album'].strip().casefold()=='singles'
+                one_file=s['singles'] and not inside_singles and len(rels)==1 and singleton(p)
+                wrong_tag=inside_singles and not tagged_single
+                tagged_outside=s['singles'] and tagged_single and not inside_singles and not one_file
+                is_single=s['singles'] and (one_file or wrong_tag)
+                if is_single or tagged_outside:
+                    reason='tagged outside multi-file folder' if tagged_outside else 'wrong folder' if one_file and tagged_single else 'wrong folder and album tag' if one_file else 'wrong album tag'
+                    detail={'wrong folder':'Album tag is Singles, but the only audio file is outside Artist/Singles.','wrong folder and album tag':'Only one audio file in the release folder; album is not tagged Singles.','wrong album tag':'File is in Artist/Singles but its album tag is not Singles.','tagged outside multi-file folder':'Album tag is Singles outside Artist/Singles; folder has multiple tracks or a nested layout. Review manually.'}[reason]
+                    suggestion={} if tagged_outside else {'album':'Singles'}
+                    if suggestion and s['artist'] and 'artist' not in manual_locks.get(rel,{}):suggestion['artist']=Path(rel).parts[0]
+                    if suggestion and s['albumartist'] and 'albumartist' not in manual_locks.get(rel,{}):suggestion['albumartist']=Path(rel).parts[0]
+                    issues.append(issue('missed singles',rel,info,detail,suggested=suggestion,single_reason=reason,single_move=bool(one_file)))
                 genre_mismatch=bool(s['album_genre_consistency'] and preferred and t['genre'] and t['genre']!=preferred and not manual_locks.get(rel,{}).get('genre') and p.parent.name.casefold()!='singles')
                 if s['genre'] and (not t['genre'] or t['genre'] not in s['genres'] or len(info['values']['genre'])>1 or genre_mismatch):
                     issues.append(issue('incorrect genres',rel,info,'Genre missing, inconsistent, or outside approved list.',suggested={'genre':edits['genre']} if 'genre' in edits else {'genre':preferred} if genre_mismatch else {}))
@@ -356,6 +366,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False):
         with m.db() as c:
             c.execute('DELETE FROM v7_files');c.executemany('INSERT INTO v7_files VALUES(?,?)',[(k,json.dumps(x)) for k,x in found.items()])
             c.execute('DELETE FROM v7_issues');c.executemany('INSERT INTO v7_issues VALUES(?,?)',[(x['id'],json.dumps(x)) for x in issues])
+        put('v7_runtime','scan-config',{'value':json.dumps(s,sort_keys=True)})
         stats.update(index_saved=True,status='partial' if stats['error_count'] else 'complete',issues=count_issues(),counts=issue_counts(),finished=m.now(),current='',elapsed=m.now()-start)
         if stats['error_count']:
             stats.update(message='Partial scan. Prior records for inaccessible paths retained; automatic writes deferred until a clean scan.',failure_streak=previous.get('failure_streak',0)+1)
@@ -389,7 +400,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False):
     finally:put('v7_runtime','scan',stats)
 
 def issue_counts():
-    with m.db() as c:return dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed) GROUP BY 1"))
+    with m.db() as c:return m.v72.active_counts(c)
 
 def log_deferred(path,reason):
     # Keep a bounded, deduplicated list instead of one failed job per file.
@@ -401,7 +412,7 @@ def log_deferred(path,reason):
         c.execute("INSERT INTO v7_runtime VALUES('deferred',?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",(json.dumps(d),))
 
 def count_issues():
-    with m.db() as c:return c.execute('SELECT COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed)').fetchone()[0]
+    return sum(issue_counts().values())
 
 def guard(p):
     if not v.write_enabled():m.err(409,'Read-only mode. Use /music:rw and MUSIC_LIBRARY_WRITE_ENABLED=true only after backing up.')
@@ -440,7 +451,9 @@ def inspect_plan(body):
     if move:
         if not singleton(p):m.err(409,'Folder does not contain exactly one audio file.')
         artist=p.relative_to(v.music_root()).parts[0]
-        changes={'artist':artist,'albumartist':artist}|changes|{'album':'Singles'}
+        locks=obj('v7_manual',body['path'],{}) or {};conf=settings()
+        defaults={k:artist for k in ('artist','albumartist') if conf[k] and k not in locks}
+        changes=defaults|changes|{'album':'Singles'}
         dest=v.safe_path(str(Path(artist)/'Singles'/p.name))
         if dest.exists():m.err(409,'Destination exists. Review duplicate first.')
     if not changes and not remove and not move:m.err(400,'No changes selected.')
@@ -584,7 +597,9 @@ def process_job():
         body=job['body'];errors=[];results=[]
         try:
             with v.LOCK:
-                if job['kind']=='scan':results=[scan_library(full=body.get('full',False),apply=body.get('apply',False),only=body.get('only'))]
+                if job['kind'] in ('bulk fix','bulk dismiss'):
+                    job.update(m.v72.run_batch(job))
+                elif job['kind']=='scan':results=[scan_library(full=body.get('full',False),apply=body.get('apply',False),only=body.get('only'))]
                 elif job['kind']=='repair':
                     for item in body['items']:
                         try:results.append(repair(item,job['actor']))
@@ -595,10 +610,10 @@ def process_job():
             if results and job['kind'] in ('repair','quarantine','undo'):
                 try:scan_library(full=False,apply=False)
                 except Exception:job['refresh_warning']='Changes completed; scan again to refresh issues.'
-            job.update(status=results[0]['status'] if job['kind']=='scan' and results else 'partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
+            if job['kind'] not in ('bulk fix','bulk dismiss'):job.update(status=results[0]['status'] if job['kind']=='scan' and results else 'partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
         except Exception as e:job.update(status='failed',errors=[{'error':str(getattr(e,'detail',e))[:300]}],finished=m.now())
         put('v7_jobs',ident,job)
-        if settings()['nav_rescan'] and (obj('v7_runtime','rescan_pending',{}) or {}).get('pending'):
+        if job['kind'] not in ('bulk fix','bulk dismiss') and settings()['nav_rescan'] and (obj('v7_runtime','rescan_pending',{}) or {}).get('pending'):
             try:rescan()
             except Exception:pass
         return True
@@ -608,16 +623,13 @@ def maintenance(stop):
     with m.db() as c:
         for r in c.execute("SELECT id,body FROM v7_jobs WHERE json_extract(body,'$.status')='running'").fetchall():
             d=json.loads(r[1]);d.update(status='interrupted',finished=m.now(),errors=[{'error':'Application restarted. Review any prepared repair before retrying.'}]);c.execute('UPDATE v7_jobs SET body=? WHERE id=?',(json.dumps(d),r[0]))
+    with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled',body='{}' WHERE state='running'")
     if state().get('status')=='running':put('v7_runtime','scan',state()|{'status':'interrupted','finished':m.now(),'message':'Application restarted during scan.'})
     if stop.wait(8):return
+    last_probe=0
     while not stop.is_set():
         try:
-            s=settings();last=(state().get('finished') or 0)
-            if m.config() and v.music_root() and s['enabled'] and (s['watch_changes'] or s['scheduled_scan']):
-                interval=min(s['interval_minutes'],5) if s['watch_changes'] else s['interval_minutes']
-                if m.now()-last>=max(interval*60,min(3600,60*2**min(6,state().get('failure_streak',0))) if state().get('failure_streak') else 0):
-                    try:job_enqueue('scan','automatic tagger',{'full':False,'apply':s['auto_apply']})
-                    except m.HTTPException:pass
+            last_probe=m.v72.auto_scan_tick(last_probe)
             process_job()
         except Exception:LOG.exception('Metadata engine maintenance failed')
         stop.wait(2)
@@ -627,9 +639,9 @@ def status(req:Request):
     m.who(req,True)
     s=settings()
     with m.db() as c:
-        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed) GROUP BY 1"))
+        counts=m.v72.active_counts(c,s)
         num=c.execute('SELECT COUNT(*) FROM v7_files').fetchone()[0]
-    st=state();return st|{'counts':counts,'issues':st.get('issues',0) if st.get('status')=='running' else sum(counts.values()),'indexed':num,'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'enabled':s['enabled'],'auto_apply':s['auto_apply'],'rescan_pending':(obj('v7_runtime','rescan_pending',{}) or {}).get('pending',False)}
+    st=state();return st|{'watch':obj('v7_runtime','watch',{}) or {},'counts':counts,'issues':st.get('issues',0) if st.get('status')=='running' else sum(counts.values()),'indexed':num,'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'enabled':s['enabled'],'auto_apply':s['auto_apply'],'rescan_pending':(obj('v7_runtime','rescan_pending',{}) or {}).get('pending',False)}
 
 @m.app.post('/api/v7/scan')
 def start_scan(body:dict,req:Request):
@@ -644,11 +656,10 @@ def start_scan(body:dict,req:Request):
 @m.app.get('/api/v7/issues')
 def issues(req:Request,kind:str='',q:str='',offset:int=0):
     m.who(req,True);offset=max(0,offset)
-    clause="WHERE id NOT IN (SELECT id FROM v71_dismissed) AND (?='' OR json_extract(body,'$.kind')=?) AND (?='' OR instr(lower(json_extract(body,'$.path')),?)>0)"
-    args=(kind,kind,q[:200].casefold(),q[:200].casefold())
+    conf=settings();clause,args=m.v72.filter_sql(kind,q,conf)
     with m.db() as c:
-        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed) GROUP BY 1"));total=c.execute('SELECT COUNT(*) FROM v7_issues '+clause,args).fetchone()[0]
-        rows=[json.loads(r[0]) for r in c.execute('SELECT body FROM v7_issues '+clause+" ORDER BY json_extract(body,'$.path') LIMIT 30 OFFSET ?",(*args,offset))]
+        counts=m.v72.active_counts(c,conf);total=c.execute('SELECT COUNT(*) FROM v7_issues '+clause,args).fetchone()[0]
+        rows=[json.loads(r[0]) for r in c.execute('SELECT body FROM v7_issues '+clause+" ORDER BY json_extract(body,'$.path'),id LIMIT 30 OFFSET ?",(*args,offset))]
     return {'counts':counts,'rows':rows,'total':total,'offset':offset}
 
 @m.app.get('/api/v7/file')
@@ -715,10 +726,12 @@ def cancel(body:dict,req:Request):
         d=obj('v7_jobs',str(body.get('id','')))
         if not d or d['status'] not in ('queued','running'):m.err(409,'Only queued jobs or running scans can be cancelled.')
         if d['status']=='running':
-            if d['kind']!='scan':m.err(409,'An active file repair cannot be interrupted.')
+            if d['kind'] not in ('scan','bulk fix','bulk dismiss'):m.err(409,'An active file repair cannot be interrupted.')
             SCAN_CANCEL.set()
             return d|{'cancel_requested':True}
         d.update(status='cancelled',finished=m.now());put('v7_jobs',d['id'],d)
+        if d['kind'] in ('bulk fix','bulk dismiss'):
+            with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled',body='{}' WHERE id=?",(d['body']['plan'],))
     v.audit(u['name'],'maintenance job cancelled',d['id']);return d
 
 @m.app.post('/api/v7/rescan')
