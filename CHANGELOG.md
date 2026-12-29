@@ -1,3 +1,12 @@
+# v0.7.4
+
+- Count complete genre values per track, with disjoint approved, mapped, unknown, multiple and missing groups.
+- Confirm genre repairs directly from Automatic Tagger and optionally add a new approved genre. Queue immutable file plans and preserve existing import protection and backup settings.
+- Verify the entire written genre value and refresh the index after verified writes.
+- Embed live new-file, changed-file, scan, repair and deferred events alongside existing repair history.
+- Consolidate Music Stack and System Activity sections into tabbed workspaces; preserve administrator authorization.
+- Fix the Settings connection-editor shortcut and maintain mobile compatibility.
+
 # v0.7.3
 
 - 1,094 curated genre aliases in the existing approved vocabulary, normalized spelling, exact matching, local album/artist consensus, cached exact-identity external enrichment, user-defined mapping learning and unmapped-genre reports.

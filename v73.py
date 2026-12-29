@@ -1,5 +1,5 @@
 """Grouped issue navigation, genre enrichment, and library-wide statistics."""
-import json, time, os, shutil
+import json, time, os, shutil, re
 from pathlib import Path
 from collections import Counter, defaultdict
 from fastapi import Request
@@ -188,7 +188,7 @@ def genre_report(req:Request,offset:int=0,q:str=''):
             if len(raw)==1 and raw[0] in s['genres']:distribution[raw[0]]+=1
             elif g:mapped+=1
             else:
-                for value in set(raw):unknown[value]+=1
+                if len(raw)==1 and raw[0] not in s['genres'] and not re.search(r'[;,|/]',raw[0]):unknown[raw[0]]+=1
         queued=c.execute('SELECT COUNT(*) FROM v73_genre_queue').fetchone()[0]
         cache=c.execute('SELECT COUNT(*) FROM v73_genre_cache WHERE expires>?',(m.now(),)).fetchone()[0]
     all_rows=[{'genre':g,'tracks':n} for g,n in unknown.most_common() if q.casefold() in g.casefold()]

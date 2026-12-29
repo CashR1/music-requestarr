@@ -308,3 +308,16 @@ textarea[aria-label="JSON connection editor"]{font-family:ui-monospace,monospace
  .v73-rule-grid{grid-template-columns:minmax(0,1fr) 53px 58px;gap:0 5px}
  .v73-song-group{padding:8px}
 }
+
+/* V0.7.4: grouped administration and exact genre repair workspace. */
+.v74-tabs,.v74-genre-tabs{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 1rem;align-items:center}
+.v74-tabs{padding:.65rem;border:1px solid var(--line);border-radius:8px;background:var(--white)}
+.v74-tabs button{flex:1 1 10rem;min-width:0;white-space:normal;padding:.7rem .9rem;text-align:center}
+.v74-tabs button.active{background:var(--blue);color:var(--white)}
+.v74-genre-tabs button{flex:1 1 9rem;white-space:normal}
+.v74-genre-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(12rem,1.1fr) minmax(0,1fr);gap:.8rem;align-items:center;padding:.8rem 0;border-bottom:1px solid var(--line)}
+.v74-genre-row select{width:100%;min-width:0}
+.v74-genre-row .actions{margin:0;flex-wrap:wrap}
+.v74-genre-row small{display:block}
+#tagger-activity{scroll-margin-top:1rem}
+@media(max-width:760px){.v74-genre-row{grid-template-columns:minmax(0,1fr)}.v74-tabs button{flex-basis:8rem}.v74-genre-tabs button{flex-basis:8rem}.v74-genre-row .actions button{flex:1 1 8rem}}

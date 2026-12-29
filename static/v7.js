@@ -1,16 +1,22 @@
 // V0.7: native metadata engine, unified repair workspace and artwork controller.
-const v7Admin=[['stack','Music Stack','▣'],['wanted','Wanted management','☷'],['tagger','Automatic Tagger','♫'],['tagactivity','Tagger Activity','≋'],['fixes','Library Fixes','!'],['files','File Explorer','▤'],['artwork','Artwork Manager','▧'],['health','Library health','♡'],['jobs','Job Queue','≋'],['rules','Automation rules','⚙'],['activity','System activity','↗'],['logs','System logs','▧'],['admin','Administration','♙'],['settings','Settings','⚙'],['connections','Connections','⌁']];
+const v7Admin=[['stack','Music Stack','▣'],['wanted','Wanted management','☷'],['tagger','Automatic Tagger','♫'],['fixes','Library Fixes','!'],['files','File Explorer','▤'],['rules','Automation rules','⚙'],['activity','System Activity','↗'],['admin','Administration','♙'],['settings','Settings','⚙'],['connections','Connections','⌁']];
+const v74Sections={stack:[['stack','Overview'],['health','Library health'],['artwork','Artwork Manager']],activity:[['activity','Acquisition activity'],['jobs','Job Queue'],['logs','System logs']]};
+function v74Parent(id){return Object.keys(v74Sections).find(k=>v74Sections[k].some(([x])=>x===id))||id}
+function v74SectionTabs(id){const parent=v74Parent(id),tabs=v74Sections[parent];if(!tabs||!boot.user?.admin)return null;return E('nav',{class:'v74-tabs','aria-label':parent==='stack'?'Music Stack sections':'System Activity sections'},...tabs.map(([k,label])=>E('button',{type:'button',class:k===id?'active primary':'','aria-current':k===id?'page':null,onclick:()=>show(k)},label)))}
+function v74Prepend(node){const tabs=main.querySelector(':scope > .v74-tabs');if(tabs)tabs.after(node);else main.prepend(node)}
 const v7Map={tagger:v7Tagger,fixes:v7Fixes,files:v7Files,artwork:v7Artwork,jobs:v7Jobs};
 const v7OldShow=show;
+let v74JumpActivity=false;
 show=function(id){
   if(id==='issues'||id==='singles')id='fixes';
-  if(!boot.user?.admin&&(v7Admin.some(a=>a[0]===id)))id='discover';
+  if(!boot.user?.admin&&(v7Admin.some(a=>a[0]===v74Parent(id))||id==='tagactivity'))id='discover';
+  if(id==='tagactivity'){if(view==='tagger'&&document.getElementById('tagger-activity')){document.getElementById('tagger-activity').scrollIntoView({block:'start'});return}v74JumpActivity=true;id='tagger'}else v74JumpActivity=false;
   if(v7Map[id]){stopTimer();view=id;renderNav();window.scrollTo(0,0);v7Map[id]();return}
   v7OldShow(id);
 };
 function v7Group(label,items){
   const key='mr-nav-'+(boot.user?.name||'')+'-'+label;
-  const open=localGet(key,true)||items.some(x=>x[0]===view);
+  const open=localGet(key,true)||items.some(x=>x[0]===v74Parent(view));
   const group=E('div',{class:'v7-navgroup'},...items.map(x=>v6NavRow(...x)));group.hidden=!open;
   const b=btn(label+' '+(open?'⌄':'›'),()=>{group.hidden=!group.hidden;localSet(key,!group.hidden);b.setAttribute('aria-expanded',String(!group.hidden));b.textContent=label+' '+(!group.hidden?'⌄':'›')},'v7-group-title');b.setAttribute('aria-expanded',String(open));
   nav.append(b,group);
@@ -64,18 +70,45 @@ function v73PlanDialog(plan){
       isFix?E('div',{class:'v73-confirm-detail'},text('strong',plan.scope_edit?'Apply the selected tags to every eligible file in this group.':'Apply displayed corrections to the selected findings.'),text('p',(plan.no_backups||0)+' without backup · '+(plan.metadata_backups||0)+' metadata backups · '+(plan.full_backups||0)+' full backups','meta'),plan.backup_bytes?text('p','Estimated backup storage: '+v7Size(plan.backup_bytes)+' · '+v7Size(plan.backup_free)+' available','meta'):null,plan.no_backups?msg('Files without backups cannot be undone. An atomic temporary copy is still used to protect against failed writes.'):null,plan.moves?msg('Single-file folders may be real one-track albums. Verify these before moving.'):null):msg('Dismissed findings can be restored. No audio files change.'),
       isFix&&plan.sample?.length?E('details',{},text('summary','Sample changes'),...plan.sample.map(p=>E('div',{class:'v71-log'},text('strong',p.path,'v7-path'),text('p',Object.entries(p.changes||{}).map(([k,x])=>k+': '+x).join(' · '),'meta')))):null),isFix?'Apply fixes':'Dismiss issues');
 }
-async function v73Report(host,conf,refreshSettings){
-  let offset=0,filter=E('input',{type:'search',placeholder:'Find unmapped genre','aria-label':'Search unknown genres'}),body=E('div',{},skeleton());
-  clear(host,text('h2','Genre distribution & unmapped tags'),filter,body);
-  async function load(){try{const d=await api('/v73/genre-report?offset='+offset+'&q='+encodeURIComponent(filter.value));
-    const total=Math.max(1,d.total),dist=Object.entries(d.distribution).sort((a,b)=>b[1]-a[1]);
-    clear(body,E('div',{class:'v6-metrics'},v6Stat('Approved tracks',d.approved.toLocaleString()),v6Stat('Mappable tracks',d.mapped.toLocaleString()),v6Stat('No genre',d.missing.toLocaleString()),v6Stat('Unknown tag values',d.unknown_total.toLocaleString()),v6Stat('Mappings',d.mapping_count),v6Stat('Artist lookup queue',d.queued)),
-      E('details',{},text('summary','Approved genre distribution'),...dist.map(([g,n])=>E('div',{class:'v73-genre-bar'},E('div',{class:'v6-line'},text('strong',g),text('span',n.toLocaleString(),'meta')),E('progress',{value:n,max:total,'aria-label':g+' distribution'})))),
-      text('h3','Unmapped genres'),text('p','Teach a mapping once, then every matching song can be fixed in Library Fixes. Newly imported tracks use the new mapping automatically.','help'),
-      ...d.unknown.map(r=>{const sel=choice('Approved genre for '+r.genre,[['','Choose approved genre'],...conf.genres],'');return E('div',{class:'v73-unknown-row'},E('div',{},text('strong',r.genre),text('small',r.tracks.toLocaleString()+' tracks','meta')),sel,btn('Learn mapping',e=>busy(e.currentTarget,async()=>{if(!sel.value)throw Error('Choose an approved genre.');await api('/v73/learn',{source:r.genre,genre:sel.value});toast('Mapping learned; refresh scan queued');refreshSettings?.(r.genre,sel.value);load()}),'primary'))}),
-      !d.unknown.length?msg('No matching unmapped tag values.'):null,E('div',{class:'actions'},btn('Previous',()=>{offset=Math.max(0,offset-40);load()},'',!offset),text('span',d.unknown_total+' unique unmapped values','meta'),btn('Next',()=>{offset+=40;load()},'',offset+40>=d.unknown_total)));
-  }catch(e){clear(body,msg(e.message,true))}}
-  let delay;filter.oninput=()=>{offset=0;clearTimeout(delay);delay=setTimeout(load,250)};await load()
+async function v74Report(host,conf,refreshSettings){
+  let offset=0,kind='consolidation',seq=0,delay,loading=false,lastData='',lastJobs='',data=null;
+  const filter=E('input',{type:'search',placeholder:'Find genre tags','aria-label':'Search genre groups'}),body=E('div',{},skeleton()),tabs=E('div',{class:'v74-genre-tabs'}),notice=E('div',{}),pending=new Map(),choices=new Map();
+  const kinds=[['approved','Approved genres'],['consolidation','Consolidation needed'],['unmapped','Unmapped genres'],['multiple','Multiple genres'],['missing','No genre']];
+  clear(host,text('h2','Genre distribution & corrections'),text('p','Each track belongs to one group. Confirm a correction to update the matching files directly.','help'),tabs,filter,notice,body);
+  async function submit(row,target,approve){
+    const p=await api('/v74/genre-plan',{group:row.id,genre:target,approve});
+    if(!p.id){toast('No eligible files to change.');return}
+    const rule=p.genre_rule,detail=E('div',{class:'v73-confirm'},
+      E('div',{class:'v6-metrics'},v6Stat('Files to change',p.eligible.toLocaleString()),v6Stat('Already correct',p.already_correct),v6Stat('Unavailable / skipped',p.skipped)),
+      text('p',p.genre_label+' → '+p.target),rule?msg(rule.action==='approve'?'Add '+p.target+' to the approved list and stop consolidating this tag into another genre.':'Remember this mapping for future imports.'):msg('Only these matching tracks will change. No global mapping will be added.'),
+      p.eligible?msg(v73BackupNote(p.backup_mode)):null,p.backup_bytes?text('p','Estimated backup storage: '+v7Size(p.backup_bytes),'meta'):null,
+      p.sample.length?E('details',{},text('summary','Example matching files'),...p.sample.map(x=>text('p',x.path,'v7-path'))):null);
+    if(!await v73Confirm(approve?'Approve genre':'Consolidate genre',detail,approve?'Approve & fix':'Confirm & fix'))return;
+    const j=await api('/v72/apply',{id:p.id,confirm:true});pending.set(row.id,{id:j.id,label:row.genre,target:p.target});toast('Genre correction queued.');render();
+  }
+  function render(){if(!data||!host.isConnected)return;
+    const d=data;
+    clear(tabs,...kinds.filter(([k])=>k!=='missing'||d.missing_enabled).map(([k,label])=>btn(label+' · '+(d.counts[k]||0).toLocaleString(),()=>{kind=k;offset=0;lastData='';load(true)},k===kind?'primary':'')));
+    clear(body,kind==='approved'?E('div',{},...Object.entries(d.distribution).sort((a,b)=>b[1]-a[1]).filter(([g])=>g.toLowerCase().includes(filter.value.toLowerCase())).map(([g,n])=>E('div',{class:'v73-genre-bar'},E('div',{class:'v6-line'},text('strong',g),text('span',n.toLocaleString()+' tracks','meta')),E('progress',{value:n,max:Math.max(1,d.counts.approved||0),'aria-label':g+' distribution'})))):E('div',{},
+      text('p',kind==='multiple'?'Choose one approved genre for the entire combination. Individual tags will not become global mappings.':kind==='consolidation'?'Tags that already have a recognized approved replacement.':kind==='unmapped'?'Single tags with no reliable mapping yet. Choose a replacement or approve the tag.':'Choose an approved genre for tracks with no genre.','help'),
+      ...d.rows.map(r=>{const selected=choices.get(r.id)??r.suggested,sel=choice('Approved genre for '+r.genre,[['','Choose approved genre'],...d.genres],selected);sel.onchange=()=>choices.set(r.id,sel.value);const job=pending.get(r.id);return E('div',{class:'v74-genre-row'},E('div',{},text('strong',r.genre,'v7-path'),text('small',r.tracks.toLocaleString()+' tracks','meta')),sel,E('div',{class:'actions'},btn(job?'Queued / running':'Consolidate & fix',e=>busy(e.currentTarget,async()=>{if(!sel.value)throw Error('Choose an approved genre.');await submit(r,sel.value,false)}),'primary',!!job),r.can_approve?btn('Add to approved genres',e=>busy(e.currentTarget,()=>submit(r,'',true)),'',!!job):null))}),
+      !d.rows.length?msg('No matching genre groups.'):null,E('div',{class:'actions'},btn('Previous',()=>{offset=Math.max(0,offset-40);load(true)},'',!offset),text('span',d.group_total+' groups','meta'),btn('Next',()=>{offset+=40;load(true)},'',offset+40>=d.group_total))));
+    if(pending.size)notice.textContent=[...pending.values()].map(x=>x.label+' → '+x.target+' (queued / running)').join(' · ');
+  }
+  async function load(force=false){const n=++seq;try{
+    const d=await api('/v74/genre-report?kind='+kind+'&offset='+offset+'&q='+encodeURIComponent(filter.value));if(n!==seq||!host.isConnected)return;
+    if(kind==='missing'&&!d.missing_enabled){kind='consolidation';offset=0;return load(true)}
+    const stamp=JSON.stringify(d);if(force||stamp!==lastData){lastData=stamp;data=d;render()}
+  }catch(e){if(n===seq)clear(body,msg(e.message,true))}}
+  async function tick(){if(loading||!host.isConnected)return;loading=true;try{
+    const jobs=await api('/v72/jobs-summary'),signature=JSON.stringify(jobs.slice(0,15));let changed=false;
+    for(const j of jobs)if(j.genre_group&&['queued','running'].includes(j.status)&&!pending.has(j.genre_group)){pending.set(j.genre_group,{id:j.id,label:j.genre_label,target:j.target});render()}
+    for(const [id,p] of pending){const j=jobs.find(x=>x.id===p.id);if(j&&!['queued','running'].includes(j.status)){pending.delete(id);changed=true;notice.textContent=p.label+': '+j.status+'. Check System Activity / Job Queue for results.'}}
+    if(changed){await refreshSettings();await load(true)}
+    else if(signature!==lastJobs){await load();if(lastJobs)await refreshSettings()}
+    lastJobs=signature;
+  }catch(e){notice.textContent=e.message}finally{loading=false}}
+  filter.oninput=()=>{offset=0;clearTimeout(delay);delay=setTimeout(()=>load(true),250)};await load(true);await tick();return {tick,reload:()=>load(true)};
 }
 async function v7Tagger(){
   clear(main,v6Heading('Automatic Tagger','Incremental library maintenance, genre rules and scan schedules.'),skeleton());
@@ -92,10 +125,12 @@ async function v7Tagger(){
     const start=E('input',{type:'number',min:0,max:23,value:s.repair_start_hour}),end=E('input',{type:'number',min:0,max:23,value:s.repair_end_hour});
     const backup=choice('Backup policy',[['none','None for tag-only repairs'],['metadata','Metadata-only for FLAC (full for others)'],['full','Complete file backups']],s.backup_mode);
     const genre=E('textarea',{rows:10,'aria-label':'Approved genres'},s.genres.join('\n')),mapping=E('textarea',{rows:12,'aria-label':'Genre mappings',spellcheck:false},Object.entries(s.mappings).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+' = '+v).join('\n'));
-    const status=E('div',{},skeleton()),stats=E('div',{},skeleton()),report=E('section',{class:'panel'},skeleton());
+    const status=E('div',{},skeleton()),stats=E('div',{},skeleton()),report=E('section',{class:'panel'},skeleton()),activity=E('section',{class:'panel',id:'tagger-activity'},skeleton());
+    let genreBaseline=genre.value,mappingBaseline=mapping.value,reportUI;
     const save=btn('Save configuration',e=>busy(e.currentTarget,async()=>{
+      const current=await api('/v7/settings');if(JSON.stringify(current.genres)!==JSON.stringify(s.genres)||JSON.stringify(current.mappings)!==JSON.stringify(s.mappings))throw Error('Genre rules changed in another job. Reload Automatic Tagger before saving.');
       const map={};for(const line of mapping.value.split('\n').filter(x=>x.trim())){const [from,...to]=line.split('=');if(!from.trim()||!to.join('=').trim())throw Error('Use one source = approved genre mapping per line.');map[from.trim()]=to.join('=').trim()}
-      await api('/v7/settings',{...Object.fromEntries(Object.entries(controls).map(([k,n])=>[k,n.checked])),genres:genre.value.split('\n').map(x=>x.trim()).filter(Boolean),mappings:map,interval_minutes:Number(interval.value),settle_minutes:Number(settle.value),min_bitrate:Number(min.value),full_scan_hours:Number(fullHours.value),repair_start_hour:Number(start.value),repair_end_hour:Number(end.value),backup_mode:backup.value});toast('Configuration saved');await loadStatus();loadStats();
+      const saved=await api('/v7/settings',{...Object.fromEntries(Object.entries(controls).map(([k,n])=>[k,n.checked])),genres:genre.value.split('\n').map(x=>x.trim()).filter(Boolean),mappings:map,interval_minutes:Number(interval.value),settle_minutes:Number(settle.value),min_bitrate:Number(min.value),full_scan_hours:Number(fullHours.value),repair_start_hour:Number(start.value),repair_end_hour:Number(end.value),backup_mode:backup.value});Object.assign(s,saved);genreBaseline=genre.value;mappingBaseline=mapping.value;toast('Configuration saved');await loadStatus();loadStats();reportUI?.reload();
     }),'primary');
     const engine=group('Engine and automation',['enabled','auto_apply','watch_changes','scheduled_scan','protect_imports','nav_rescan']);
     const art=group('Artwork providers',['artwork_local','artwork_deezer','artwork_fanart','artwork_caa']);
@@ -118,7 +153,18 @@ async function v7Tagger(){
       report,
       v6Panel('Configuration backup',E('div',{class:'actions'},E('a',{href:'/api/v7/config-export',class:'button-link',download:'requestarr-settings.json'},'Export configuration'),btn('Create full database backup',e=>busy(e.currentTarget,async()=>{const d=await api('/v5/backup',{});toast('Database backup saved: '+d.file)})),imp,btn('Restore configuration',e=>busy(e.currentTarget,async()=>{if(!imp.files[0])throw Error('Select an exported JSON file');if(imp.files[0].size>65536)throw Error('Configuration file too large');if(!await v73Confirm('Restore configuration',msg('Automatic repairs will be disabled.')))return;await api('/v7/config-import',{...JSON.parse(await imp.files[0].text()),confirm:true});toast('Configuration restored');v7Tagger()}))),msg('Database backups include private credentials. The exported settings JSON does not.')),
       E('div',{class:'actions'},btn('Request Navidrome rescan',e=>busy(e.currentTarget,async()=>{await api('/v7/rescan',{});toast('Navidrome scan requested')}))));
-    await Promise.all([loadStatus(),loadStats(),v73Report(report,s,(source,target)=>{const lines=mapping.value.split('\n').filter(x=>x.split('=')[0].trim().toLowerCase()!==source.trim().toLowerCase());lines.push(source+' = '+target);mapping.value=lines.join('\n')})]);if(view==='tagger')timer=setInterval(loadStatus,3000)
+    main.append(activity);
+    async function refreshSettings(){
+      if(!activity.isConnected)return;
+      const fresh=await api('/v7/settings');
+      if(JSON.stringify(fresh.genres)!==JSON.stringify(s.genres)||JSON.stringify(fresh.mappings)!==JSON.stringify(s.mappings)){
+        if(genre.value!==genreBaseline||mapping.value!==mappingBaseline){toast('Genre rules changed. Copy any unsaved edits, then reload before saving.');return}
+        Object.assign(s,fresh);genre.value=genreBaseline=s.genres.join('\n');mapping.value=mappingBaseline=Object.entries(s.mappings).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+' = '+v).join('\n');
+      }
+    }
+    const [, , rep, log]=await Promise.all([loadStatus(),loadStats(),v74Report(report,s,refreshSettings),v74MountTagActivity(activity)]);reportUI=rep;
+    if(view==='tagger'&&activity.isConnected){if(v74JumpActivity){v74JumpActivity=false;activity.scrollIntoView({block:'start'})}let ticks=0;timer=setInterval(()=>{loadStatus();log();rep.tick();if(++ticks%3===0)loadStats()},3000)}
+
   }catch(e){clear(main,v6Heading('Automatic Tagger',''),msg(e.message,true))}
 }
 
@@ -140,15 +186,15 @@ async function v7Edit(path,issue,host,done){
     const learn=E('input',{type:'checkbox',checked:false,'aria-label':'Learn this genre mapping'});
     const result=E('div',{}),details=E('details',{},text('summary','Edit all metadata'),E('div',{class:'formgrid'},...keys.filter(k=>k!=='genre').map(k=>E('label',{class:'field'},k==='albumartist'?'Album artist':k[0].toUpperCase()+k.slice(1),fields[k]))));
     const actions=E('div',{class:'actions'},v7Action('Preview changes',async()=>{
-      const changes={};for(const k of keys)if(fields[k].value&&fields[k].value!==f.tags[k])changes[k]=fields[k].value;
+      const changes={};for(const k of keys)if(fields[k].value&&(fields[k].value!==f.tags[k] || k==='genre'&&JSON.stringify(f.values?.genre)!==JSON.stringify([fields[k].value])))changes[k]=fields[k].value;
       const p=await api('/v7/preview',{path,signature:f.signature,changes,remove:remove.checked?f.extra:[],move:move.checked,learn_genre:learn.checked});
       clear(result,text('h3','Review proposed changes'),v6Table(['Tag','Before','After'],Object.entries(p.changes).map(([k,val])=>[k,p.current[k]||'—',val])),p.remove.length?text('p','Remove: '+p.remove.join(', '),'meta'):null,text('p','Destination: '+p.destination,'v7-path'),msg(v73BackupNote(p.move?'full':s.backup_mode)+' Enabled import protection blocks edits during an active import.'),btn('Queue repair',e=>busy(e.currentTarget,async()=>{if(!await v73Confirm('Apply reviewed file changes',msg(v73BackupNote(p.move?'full':s.backup_mode)),'Apply changes'))return;await api('/v7/repair',{confirm:true,items:[p]});toast('Repair queued. Check Job Queue for the result.');clear(result,msg('Queued for repair.'));done?.()}),'primary',!can));result.scrollIntoView({block:'nearest'});
     }));
     const quality=E('div',{class:'v6-metrics'},v6Stat('Format',f.format),v6Stat('Bitrate',f.lossless?'Lossless':f.bitrate+' kbps'),v6Stat('Sample rate',f.sample_rate?Math.round(f.sample_rate/100)/10+' kHz':'Unknown'),v6Stat('Size',v7Size(f.size)));
     clear(host,text('h2','Review file'),text('p',path,'v7-path'),issue?msg(issue.detail):null,quality,
       !can?msg(s.write_enabled?'This format is review-only.':'Write access is disabled. You can still preview.'):null,
-      text('p','Current genre: '+(f.tags.genre||'Missing'),'meta'),E('label',{class:'field'},'Genre',fields.genre),
-      f.tags.genre&&!s.genres.includes(f.tags.genre)?E('label',{class:'v7-switch'},E('span',{},text('strong','Learn this genre mapping'),text('small','Use the selected approved genre for future files with this exact source tag.','muted')),learn):null,
+      text('p','Current genre: '+(f.values?.genre?.join(' + ')||'Missing'),'meta'),E('label',{class:'field'},'Genre',fields.genre),
+      f.values?.genre?.length===1&&f.tags.genre&&!/[;,|/]/.test(f.tags.genre)&&!s.genres.includes(f.tags.genre)?E('label',{class:'v7-switch'},E('span',{},text('strong','Learn this genre mapping'),text('small','Use the selected approved genre for future files with this exact source tag.','muted')),learn):null,
       Object.keys(f.manual||{}).length?E('div',{class:'v6-line'},text('span','Manual overrides: '+Object.entries(f.manual).map(([k,v])=>k+' = '+v).join(' · ')),v7Action('Unlock tags',async()=>{if(!confirm('Allow automatic changes to these manually corrected tags again?'))return;await api('/v7/manual/unlock',{path});v7Edit(path,issue,host,done)})):null,
       details, f.single_candidate?E('label',{class:'v7-switch'},E('span',{},text('strong','Move file to Artist / Singles'),text('small','Only one audio file in source folder. Verify release identity.','muted')),move):null,
       f.extra.length?E('label',{class:'v7-switch'},E('span',{},text('strong','Remove detected extra fields'),text('small',f.extra.join(', '),'muted')),remove):null,
@@ -276,7 +322,7 @@ async function v7Files(){
 }
 async function v7Jobs(){
   const box=E('div',{},skeleton());clear(main,v6Heading('Job Queue','Track scans, repairs, quarantines and undo operations.'),E('div',{class:'actions'},btn('Refresh',()=>load()),btn('Library Fixes',()=>show('fixes')),btn('Automatic Tagger',()=>show('tagger'))),box);
-  async function load(){try{const d=await api('/v7/jobs');if(view!=='jobs')return;clear(box,...d.map(j=>E('article',{class:'panel v7-issue'},E('div',{class:'v6-service-top'},text('h3',j.kind),v6Flag(j.status)),text('p',j.actor+' · '+v6Time(j.created),'meta'),j.body?.items?text('p',j.body.items.length+' reviewed files','meta'):j.body?.total!=null?text('p',j.body.total+' selected operations · '+(j.body.skipped||0)+' left for review','meta'):null,j.progress?E('div',{class:'v71-scan-progress'},text('strong',j.progress.done+' / '+j.progress.total+' checked'),E('progress',{value:j.progress.done,max:Math.max(1,j.progress.total),'aria-label':'Bulk repair progress'}),text('p',j.progress.succeeded+' completed · '+j.progress.failed+' failed · '+Math.max(0,j.progress.total-j.progress.done)+' not attempted','meta')):j.status==='running'?E('progress',{'aria-label':'Job running'}):null,j.kind==='scan'&&j.results?.[0]?.message?msg(j.results[0].message):null,...(j.errors||[]).map(e=>msg((e.path?e.path+' · ':'')+e.error,true)),j.results?.length?text('p',j.kind==='scan'?(j.results[0].files||0)+' files checked · '+(j.results[0].repaired||0)+' repaired':j.results.length+' completed operation(s)','meta'):null,(j.status==='queued'||j.status==='running'&&['scan','bulk fix','bulk dismiss'].includes(j.kind))?v7Action(j.status==='running'?'Stop job safely':'Cancel job',async()=>{await api('/v7/jobs/cancel',{id:j.id});load()}):null)),!d.length?msg('No maintenance jobs yet.'):null)}catch(e){clear(box,msg(e.message,true))}}
+  async function load(){try{const d=await api('/v7/jobs');if(view!=='jobs')return;clear(box,...d.map(j=>E('article',{class:'panel v7-issue'},E('div',{class:'v6-service-top'},text('h3',j.body?.genre_label?'Genre: '+j.body.genre_label+' → '+j.body.target:j.kind),v6Flag(j.status)),text('p',j.actor+' · '+v6Time(j.created),'meta'),j.body?.items?text('p',j.body.items.length+' reviewed files','meta'):j.body?.total!=null?text('p',j.body.total+' selected operations · '+(j.body.skipped||0)+' left for review','meta'):null,j.progress?E('div',{class:'v71-scan-progress'},text('strong',j.progress.done+' / '+j.progress.total+' checked'),E('progress',{value:j.progress.done,max:Math.max(1,j.progress.total),'aria-label':'Bulk repair progress'}),text('p',j.progress.succeeded+' completed · '+j.progress.failed+' failed · '+Math.max(0,j.progress.total-j.progress.done)+' not attempted','meta')):j.status==='running'?E('progress',{'aria-label':'Job running'}):null,j.kind==='scan'&&j.results?.[0]?.message?msg(j.results[0].message):null,...(j.errors||[]).map(e=>msg((e.path?e.path+' · ':'')+e.error,true)),j.results?.length?text('p',j.kind==='scan'?(j.results[0].files||0)+' files checked · '+(j.results[0].repaired||0)+' repaired':j.results.length+' completed operation(s)','meta'):null,(j.status==='queued'||j.status==='running'&&['scan','bulk fix','bulk dismiss'].includes(j.kind))?v7Action(j.status==='running'?'Stop job safely':'Cancel job',async()=>{await api('/v7/jobs/cancel',{id:j.id});load()}):null)),!d.length?msg('No maintenance jobs yet.'):null)}catch(e){clear(box,msg(e.message,true))}}
   await load();if(view==='jobs')timer=setInterval(load,2500)
 }
 async function v7Artwork(){

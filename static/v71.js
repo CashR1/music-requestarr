@@ -24,21 +24,23 @@ async function v71Diagnostics(){
   }catch(e){clear(body,msg(e.message,true))}
 }
 function v71RepairCard(x,refresh){
-  return E('article',{class:'v71-log'},E('div',{class:'v7-issue-top'},v6Flag(x.status),text('small',x.actor+' · '+v6Time(x.ts),'meta')),text('strong',x.path,'v7-path'),x.destination&&x.destination!==x.path?text('p','Moved to '+x.destination,'v7-path'):null,x.changes?v6Table(['Tag','Before','After'],Object.entries(x.changes).map(([k,val])=>[k,x.current?.[k]||'—',val])):null,x.remove?.length?text('p','Removed: '+x.remove.join(', '),'meta'):null,x.error?msg(x.error,true):null,x.backup_mode==='none'?text('p','No backup · undo unavailable','meta'):x.backup_mode?text('p',x.backup_mode+' backup · '+v7Size(x.backup_bytes||0),'meta'):null,x.backup&&['complete','quarantined'].includes(x.status)?v7Action('Undo repair',async()=>{if(!await v73Confirm('Undo repair',msg('Restore original tags or file from the verified backup.'),'Undo repair'))return;await api('/v7/undo',{id:x.id,confirm:true});toast('Undo queued');refresh()}):null);
+  return E('article',{class:'v71-log'},E('div',{class:'v7-issue-top'},v6Flag(x.status),text('small',x.actor+' · '+v6Time(x.ts),'meta')),text('strong',x.path,'v7-path'),x.destination&&x.destination!==x.path?text('p','Moved to '+x.destination,'v7-path'):null,x.changes?v6Table(['Tag','Before','After'],Object.entries(x.changes).map(([k,val])=>[k,x.current_values?.[k]?.join(' + ')||x.current?.[k]||'—',val])):null,x.remove?.length?text('p','Removed: '+x.remove.join(', '),'meta'):null,x.error?msg(x.error,true):null,x.backup_mode==='none'?text('p','No backup · undo unavailable','meta'):x.backup_mode?text('p',x.backup_mode+' backup · '+v7Size(x.backup_bytes||0),'meta'):null,x.backup&&['complete','quarantined'].includes(x.status)?v7Action('Undo repair',async()=>{if(!await v73Confirm('Undo repair',msg('Restore original tags or file from the verified backup.'),'Undo repair'))return;await api('/v7/undo',{id:x.id,confirm:true});toast('Undo queued');refresh()}):null);
 }
-async function v71TagActivity(){
-  const box=E('div',{},skeleton()),filter=E('input',{type:'search',placeholder:'Filter paths or tag changes','aria-label':'Filter tagger activity'}),kind=choice('Activity type',[['all','All changes'],['automatic','Automatic repairs'],['manual','Administrator repairs'],['deferred','Deferred files']],'all');
-  let data=null,loading=false;
-  clear(main,v6Heading('Tagger Activity','Inspect original and corrected metadata, skipped files, backups and undo.'),E('div',{class:'actions'},btn('Automatic Tagger',()=>show('tagger')),btn('Library Fixes',()=>show('fixes')),btn('Refresh',load)),E('div',{class:'filterbar'},kind,filter),box);
-  function render(){if(!data||view!=='tagactivity')return;const q=filter.value.toLowerCase(),matches=x=>JSON.stringify(x).toLowerCase().includes(q);
-    const rows=data.repairs.filter(x=>matches(x)&&(kind.value==='all'||kind.value==='automatic'&&x.actor==='automatic tagger'||kind.value==='manual'&&x.actor!=='automatic tagger'));
-    clear(box,kind.value!=='deferred'?v6Panel('Recent file changes',...rows.map(x=>v71RepairCard(x,load)),!rows.length?msg('No matching edits recorded. Preview scans do not modify audio.'):null):null,
-      ['all','deferred'].includes(kind.value)?v6Panel('Deferred files',...data.deferred.filter(matches).map(x=>E('div',{class:'v71-log'},text('strong',x.path,'v7-path'),text('p',x.reason,'meta'),text('p',x.attempts+' attempts · '+v6Time(x.ts),'meta'))),!data.deferred.length?msg('No deferred repairs.'):null):null);
+async function v74MountTagActivity(host){
+  const box=E('div',{},skeleton()),filter=E('input',{type:'search',placeholder:'Filter paths or tag changes','aria-label':'Filter tagger activity'}),kind=choice('Activity type',[['all','All activity'],['new','New files'],['changed','Changed files'],['scan','Scans'],['automatic','Automatic repairs'],['manual','Administrator repairs'],['deferred','Deferred files']],'all');
+  let data=null,loading=false,offset=0,last='';
+  clear(host,text('h2','Tagger Activity'),text('p','Live new-file detections, external changes, repairs and deferred work.','help'),E('div',{class:'filterbar'},kind,filter,btn('Refresh',()=>load(true)),btn('Job Queue',()=>show('jobs'))),box);
+  function render(){if(!data||!host.isConnected)return;const q=filter.value.toLowerCase(),matches=x=>JSON.stringify(x).toLowerCase().includes(q),k=kind.value;
+    const rows=data.repairs.filter(x=>matches(x)&&(k==='all'||k==='automatic'&&x.actor==='automatic tagger'||k==='manual'&&x.actor!=='automatic tagger'));
+    clear(box,['all','new','changed','scan'].includes(k)?E('div',{},
+      ...data.events.rows.filter(matches).map(x=>E('article',{class:'v71-log'},E('div',{class:'v7-issue-top'},v6Flag(x.kind),text('small',v6Time(x.ts),'meta')),x.path?text('strong',x.path,'v7-path'):null,text('p',(x.body.message||x.kind)+(x.body.actor?' · '+x.body.actor:'')),x.body.files!=null?text('p',x.body.files+' checked · '+x.body.changed+' changed · '+x.body.repaired+' repaired','meta'):null,Object.keys(x.body.changes||{}).length?E('details',{},text('summary','Metadata values'),v6Table(['Tag','Before','After'],Object.entries(x.body.changes).map(([tag,val])=>[tag,val.before.join(' + ')||'—',val.after.join(' + ')||'—']))):null)),
+      !data.events.rows.length?msg('No matching activity recorded yet.'):null,E('div',{class:'actions'},btn('Newer',()=>{offset=Math.max(0,offset-60);load(true)},'',!offset),text('span',data.events.total+' events','meta'),btn('Older',()=>{offset+=60;load(true)},'',offset+60>=data.events.total))):null,
+      ['all','automatic','manual'].includes(k)?E('details',{open:k!=='all'},text('summary','Recent file repairs ('+rows.length+')'),...rows.map(x=>v71RepairCard(x,()=>load(true))),!rows.length?msg('No matching edits recorded.'):null):null,
+      ['all','deferred'].includes(k)?E('details',{open:k==='deferred'},text('summary','Deferred files ('+data.deferred.length+')'),...data.deferred.filter(matches).map(x=>E('div',{class:'v71-log'},text('strong',x.path,'v7-path'),text('p',x.reason,'meta'),text('p',x.attempts+' attempts · '+v6Time(x.ts),'meta'))),!data.deferred.length?msg('No deferred repairs.'):null):null);
   }
-  async function load(){if(loading)return;loading=true;try{data=await api('/v71/tag-activity');render()}catch(e){if(view==='tagactivity')clear(box,msg(e.message,true))}finally{loading=false}}
-  filter.oninput=kind.onchange=render;await load();if(view==='tagactivity')timer=setInterval(load,4000);
+  async function load(force=false){if(loading||!host.isConnected)return;loading=true;try{const k=kind.value;const [d,events]=await Promise.all([api('/v71/tag-activity'),api('/v74/events?kind='+(['new','changed','scan','deferred'].includes(k)?k:'')+'&offset='+offset)]);if(k!==kind.value)return;const next={...d,events},sig=JSON.stringify(next);if(force||sig!==last){last=sig;data=next;render()}}catch(e){if(host.isConnected)clear(box,msg(e.message,true))}finally{loading=false}}
+  filter.oninput=render;kind.onchange=()=>{offset=0;load(true)};await load(true);return load;
 }
-v7Map.tagactivity=v71TagActivity;
 async function v71Dismissed(){
   const box=E('div',{},skeleton());v5Dialog('Dismissed issues',box);
   async function load(){try{const rows=await api('/v71/dismissed');clear(box,rows.length?v7Action('Restore all dismissed issues',async()=>{if(!confirm('Restore every dismissed issue, including those not shown here?'))return;const d=await api('/v72/restore-dismissed',{confirm:true});toast(d.restored+' issues restored');load()}):null,...rows.map(r=>E('div',{class:'v71-log'},v6Flag(r.kind),text('strong',r.path,'v7-path'),v7Action('Restore issue',async()=>{await api('/v71/dismiss',{id:r.id,restore:true});toast('Issue restored. Scan again if necessary.');load()}))),!rows.length?msg('No dismissed issues.'):null)}catch(e){clear(box,msg(e.message,true))}}await load();
@@ -69,13 +71,13 @@ async function v71Connections(){
 }
 v7Map.connections=v71Connections;
 const v71Settings=settingsPage;
-settingsPage=async function(){await v71Settings();if(view==='settings')main.prepend(v6Panel('Genre providers',field('lastfm_key','Last.fm API key','password'),E('label',{class:'v7-switch'},text('span','Remove / disable Last.fm key'),lastClear),text('p','Optional exact artist genre lookups. Only the artist MusicBrainz ID and API key are sent to Last.fm.','help')),v6Panel('Connection editor',text('p','Manage API keys, service tests and private backups in one place.','help'),btn('Open Connections',()=>show('connections'),'primary')))}
+settingsPage=async function(){await v71Settings();if(view==='settings')main.prepend(v6Panel('Connection editor',text('p','Manage API keys, service tests and private backups in one place.','help'),btn('Open Connections',()=>show('connections'),'primary')))}
 function v71Stage(service,state,detail){return E('div',{class:'v71-stage'},E('div',{class:'v71-stage-icon'},text('strong',service==='Automatic Tagger'?'♫':service==='Navidrome'?'◉':'▣')),E('div',{class:'v71-stage-body'},text('strong',service),text('p',detail||'','meta')),v6Flag(state||'Unverified'))}
 const v70Stack=v6Stack;
 v6Stack=async function(){
   // Maintain the existing activity charts further down the page.
   await v70Stack();if(view!=='stack')return;
-  const box=E('div',{},skeleton());main.prepend(v6Panel('Music pipeline',box,E('div',{class:'actions'},btn('Connections',()=>show('connections')),btn('Wanted management',()=>show('wanted')),btn('Tagger Activity',()=>show('tagactivity')),btn('Transfer activity',()=>show('activity')))));
+  const box=E('div',{},skeleton());v74Prepend(v6Panel('Music pipeline',box,E('div',{class:'actions'},btn('Connections',()=>show('connections')),btn('Wanted management',()=>show('wanted')),btn('Tagger Activity',()=>show('tagactivity')),btn('Transfer activity',()=>show('activity')))));
   let busyLoad=false;
   async function load(){if(busyLoad)return;busyLoad=true;try{
     const [d,h,t]=await Promise.all([api('/v6/overview'),api('/v71/health'),api('/v7/status')]);if(view!=='stack')return;

@@ -118,13 +118,14 @@ def create_plan(body:dict,req:Request):
     estimate=m.v73.estimate_backup(plans,conf) if action=='fix' else {'backup_bytes':0,'backup_mode':conf['backup_mode'],'full_backups':0,'metadata_backups':0,'no_backups':0}
     summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,**estimate,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3]}
     if action=='fix' and body.get('learn_genre') is True:
-        sources={r['path']:r.get('tags',{}).get('genre','') for r in rows}
+        with m.db() as c:
+            sources={path:json.loads(raw or '[]') for path,raw in c.execute("SELECT path,json_extract(body,'$.values.genre') FROM v7_files")} 
         for p in plans:
-            source=sources.get(p['path'],'');p['learn_genre']=bool(p['changes'].get('genre') and source and source not in conf['genres'] and len(source)<=120)
+            values=sources.get(p['path'],[]);source=values[0] if len(values)==1 else '';p['learn_genre']=bool(p['changes'].get('genre') and source and t.gr.normalize(source) not in t.approved_map(tuple(conf['genres'])) and len(source)<=120 and not re.search(r'[;,|/]',source))
     return save_draft(u,summary,plans)
 
 def save_draft(u,summary,plans):
-    if not plans:return summary|{'id':None}
+    if not plans and not summary.get('genre_rule'):return summary|{'id':None}
     ident=summary['id']
     with m.db() as c:
         c.execute("DELETE FROM v72_plans WHERE state='draft' AND created<?",(m.now()-900,))
@@ -163,9 +164,11 @@ def apply(body:dict,req:Request):
         if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
         data=json.loads(row['body']);summary=data['summary']
         if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
-        if summary['action']=='fix' and not v.write_enabled():m.err(409,'Music library writes are disabled.')
+        if summary['action']=='fix' and summary['eligible'] and not v.write_enabled():m.err(409,'Music library writes are disabled.')
+        if summary.get('genre_group') and c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running') AND json_extract(body,'$.body.genre_group')=?",(summary['genre_group'],)).fetchone():m.err(409,'A correction for this genre group is already queued or running.')
         if c.execute("SELECT COUNT(*) FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running')").fetchone()[0]>=200:m.err(409,'Maintenance queue is full.')
         job={'id':uuid.uuid4().hex,'kind':'bulk '+summary['action'],'actor':u['name'],'status':'queued','created':m.now(),'body':{'plan':ident,'total':summary['eligible'],'selected':summary['selected'],'skipped':summary['skipped'],'backup_bytes':summary['backup_bytes']}}
+        if summary.get('genre_group'):job['body'].update(genre_group=summary['genre_group'],genre_label=summary['genre_label'],target=summary['target'])
         c.execute('INSERT INTO v7_jobs VALUES(?,?)',(job['id'],json.dumps(job)))
         c.execute("UPDATE v72_plans SET state='queued' WHERE id=?",(ident,))
     return job
@@ -192,7 +195,12 @@ def run_batch(job):
         if force or time.monotonic()-last>=0.8:
             job.update(progress={'done':checked,'total':len(items),'succeeded':done,'failed':failed},errors=errors[:30])
             t.put('v7_jobs',job['id'],job);last=time.monotonic()
+    rule_applied=False
     try:
+        if data['summary'].get('genre_rule') and not t.SCAN_CANCEL.is_set():
+            if items and not v.write_enabled():m.err(409,'Music library writes are disabled.')
+            m.v74.activate_genre_rule(data['summary']['genre_rule'],job['actor']);rule_applied=True
+            conf=t.settings()
         for p in items:
             if t.SCAN_CANCEL.is_set():break
             checked+=1
@@ -222,8 +230,8 @@ def run_batch(job):
         with m.db() as c:
             # Completed file changes have their own durable repair record. Release large plan payload.
             c.execute("UPDATE v72_plans SET state='done',body=? WHERE id=?",(json.dumps({'summary':data['summary']}),ident))
-        if action=='fix' and done:t.put('v7_runtime','quick-refresh',{'pending':True,'updated':m.now()})
-    return {'status':'cancelled' if t.SCAN_CANCEL.is_set() else 'partial' if done and (failed or checked<len(items)) else 'failed' if failed or checked<len(items) else 'complete','progress':{'done':checked,'total':len(items),'succeeded':done,'failed':failed},'errors':errors,'finished':m.now()}
+        if action=='fix' and (done or rule_applied):t.put('v7_runtime','quick-refresh',{'pending':True,'updated':m.now()})
+    return {'status':'cancelled' if t.SCAN_CANCEL.is_set() else 'partial' if done and (failed or checked<len(items)) else 'failed' if failed or checked<len(items) else 'complete','progress':{'done':checked,'total':len(items),'succeeded':done,'failed':failed},'errors':errors,'finished':m.now(),'genre_rule_applied':rule_applied}
 
 def change_probe(root):
     """Stat-only inventory. No tags, artwork, duplicate detection or file writes."""
@@ -301,7 +309,7 @@ def watch(req:Request):
 def jobs_summary(req:Request):
     m.who(req,True)
     with m.db() as c:
-        return [dict(r) for r in c.execute("SELECT id,json_extract(body,'$.status') AS status,json_extract(body,'$.kind') AS kind,json_extract(body,'$.finished') AS finished FROM v7_jobs ORDER BY rowid DESC LIMIT 200")]
+        return [dict(r) for r in c.execute("SELECT id,json_extract(body,'$.status') AS status,json_extract(body,'$.kind') AS kind,json_extract(body,'$.finished') AS finished,json_extract(body,'$.body.genre_group') AS genre_group,json_extract(body,'$.body.genre_label') AS genre_label,json_extract(body,'$.body.target') AS target FROM v7_jobs ORDER BY rowid DESC LIMIT 200")]
 
 @m.app.post('/api/v72/restore-dismissed')
 def restore_dismissed(body:dict,req:Request):

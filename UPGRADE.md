@@ -1,3 +1,18 @@
+# Upgrade from v0.7.3 to v0.7.4
+
+1. Extract the new source ZIP over your existing repository, keeping its .git folder. Commit and push, then create release tag v0.7.4. Wait for the GHCR publish workflow.
+2. Keep your TrueNAS YAML, existing data volume, music mount, existing service keys and permissions. Update only:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.7.4
+   ```
+
+3. Open Automatic Tagger. Your previous indexed tags populate the new genre workspace. Run an incremental preview if your library changed. A full scan is not required.
+4. Confirm the exact genre groups you want to repair or approve. Inspect System Activity > Job Queue for results. Existing no-backup or backup policy, write authorization, import protection and per-file safeguards remain in force.
+5. New watcher events appear below the Automatic Tagger configuration. Older repair history is preserved. See FEATURES-v0.7.4.md.
+
+---
+
 # Upgrade from v0.7.2 to v0.7.3
 
 1. Preserve your current /data volume. A TrueNAS dataset snapshot is recommended before mass tag edits, especially because tag-only backups default to none in this release.

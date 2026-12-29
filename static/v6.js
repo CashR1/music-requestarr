@@ -2,7 +2,7 @@
 const v6NavItems=[['discover','Discover','⌂'],['explore','Explore','◎'],['collection','Collection','▤'],['watchlist','Watchlist','☆'],['requests','My requests','↗'],['calendar','Calendar','▦'],['community','Community','♧'],['inbox','Inbox','✉'],['profile','Profile','◉']];
 const v6AdminItems=[['stack','Music Stack','▣'],['wanted','Wanted management','☷'],['issues','Issue center','!'],['singles','Music Tagger / Singles','♫'],['health','Library health','♡'],['activity','System activity','≋'],['logs','System logs','▧'],['rules','Automation rules','⚙'],['admin','Administration','♙'],['settings','Settings','⚙']];
 const v6Sections=new Set(v6AdminItems.map(x=>x[0]));
-function v6NavRow(id,label,ico,fn){const b=E('button',{type:'button',class:'v6-navrow'+(view===id?' active':''),onclick:fn||(()=>show(id))},E('span',{class:'v6-navicon','aria-hidden':'true'},ico),text('span',label));if(view===id)b.setAttribute('aria-current','page');return b}
+function v6NavRow(id,label,ico,fn){const b=E('button',{type:'button',class:'v6-navrow'+((view===id||typeof v74Parent==='function'&&v74Parent(view)===id)?' active':''),onclick:fn||(()=>show(id))},E('span',{class:'v6-navicon','aria-hidden':'true'},ico),text('span',label));if(view===id||typeof v74Parent==='function'&&v74Parent(view)===id)b.setAttribute('aria-current','page');return b}
 renderNav=function(){
   clear(nav);account.textContent=boot.user?.name||'';
   document.body.classList.toggle('v6-signed-in',!!boot.user);

@@ -39,7 +39,7 @@ try:
     response=T.client.request(options.get('method','GET'),path,headers=options.get('headers',{}),content=options.get('body'))
     return {'status':response.status_code,'text':response.text}
    page.expose_binding('backend',backend)
-   page.set_content((m.BASE/'static/index.html').read_text().replace('<script src="/static/app.js?v=0.7.3" defer></script>','').replace('<script src="/static/v6.js?v=0.7.3" defer></script>','').replace('<script src="/static/v7.js?v=0.7.3" defer></script>',''))
+   page.set_content((m.BASE/'static/index.html').read_text().replace('<script src="/static/app.js?v=0.7.4" defer></script>','').replace('<script src="/static/v6.js?v=0.7.4" defer></script>','').replace('<script src="/static/v7.js?v=0.7.4" defer></script>',''))
    page.add_style_tag(content=(m.BASE/'static/style.css').read_text())
    page.evaluate("()=>{window.fetch=async (path, options={})=>{const r=await window.backend(path,options);return {ok:r.status>=200&&r.status<300,json:async()=>JSON.parse(r.text)}};}")
    page.add_script_tag(content=(m.BASE/'static/app.js').read_text());page.add_script_tag(content=(m.BASE/'static/v6.js').read_text());page.add_script_tag(content=(m.BASE/'static/v7.js').read_text());page.locator('#nav').get_by_role('button',name='Explore',exact=True).click();page.get_by_text('Second artist',exact=True).wait_for();page.get_by_role('checkbox',name='Select Second artist').check();page.get_by_role('button',name='Review selected artists').click();page.get_by_role('button',name='Submit requests').click();page.get_by_text('Bulk request results',exact=True).wait_for();page.get_by_role('button',name='Close',exact=True).click();page.get_by_text('Second artist',exact=True).wait_for();
