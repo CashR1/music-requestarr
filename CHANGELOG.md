@@ -1,3 +1,12 @@
+# v0.7.1
+
+- Resilient, cancellable scanning with live phase progress, permission diagnostics, partial index retention and bounded retry scheduling.
+- Expanded administrator metadata editor, approved-genre validation, genre learning, manual overrides, batch singles, duplicate selection and reversible issue dismissal.
+- Tagger Activity with before/after values and deferred repair reasons.
+- Priority Wanted preview, new-evidence guarding, retry backoff, bulk monitoring changes and conservative slskd protection.
+- Central Connections editor, masked API keys including Fanart.tv, background health checks, request pipeline and private backup downloads.
+- Responsive operations pages; existing /data schema upgraded additively.
+
 # v0.7.0
 
 - Built-in configurable metadata engine replaces external Music Tagger integration.

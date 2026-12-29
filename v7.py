@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS v7_runtime(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v7_art(mid TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v7_art_queue(mid TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS v7_notify(name TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v71_dismissed(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v71_connections(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 """
 GENRES=['Alternative','Alternative Rock','Ambient','Blues','Classic Rock','Classical','Comedy','Country','Dance','Electronic','Emo','Rap','Folk','Funk','Hard Rock','Heavy Metal','Hip-Hop','Holiday','Indie','Indie Rock','Jazz','Metal','New Wave','Other','Pop','Pop Punk','Progressive Rock','Punk','Punk Rock','R&B','Reggae','Rock','Soul','Soundtrack','Synthpop']
 MAPPING={'midwest emo':'Emo','emo revival':'Emo','indie pop':'Pop','bedroom pop':'Pop','grunge':'Alternative Rock','trap':'Hip-Hop','hip hop':'Hip-Hop','hiphop':'Hip-Hop','hip-hop/rap':'Hip-Hop','rhythm and blues':'R&B','rnb':'R&B','r&b/soul':'R&B','pop-punk':'Pop Punk','punk-rock':'Punk Rock','alt rock':'Alternative Rock','christmas':'Holiday','progressive metal':'Metal','singer-songwriter':'Folk','electronica':'Electronic','synth-pop':'Synthpop'}
@@ -29,6 +31,7 @@ DEFAULT=dict(enabled=False,auto_apply=False,watch_changes=True,scheduled_scan=Tr
  protect_imports=True,nav_rescan=True,min_bitrate=192,settle_minutes=15,genres=GENRES,mappings=MAPPING,
  artwork_local=True,artwork_deezer=True,artwork_fanart=True,artwork_caa=True)
 JOB_LOCK=threading.RLock()
+SCAN_CANCEL=threading.Event()
 WORK_LOCK=threading.Lock()
 ART_LOCK=threading.Lock()
 TAG_KEYS=('artist','albumartist','title','album','genre','tracknumber','discnumber','date')
@@ -79,7 +82,7 @@ def validate_settings(body,base=None):
 @m.app.get('/api/v7/settings')
 def get_settings(req:Request):
     m.who(req,True)
-    return settings()|{'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'fanart_key_set':bool(os.getenv('FANART_API_KEY'))}
+    return settings()|{'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'fanart_key_set':bool(m.v71.fanart_key())}
 @m.app.post('/api/v7/settings')
 def set_settings(body:dict,req:Request):
     u=m.who(req,True)
@@ -138,6 +141,7 @@ def safe_audio_info(p):
 
 def current_info(p):
     try:return safe_audio_info(p)
+    except OSError:raise
     except Exception:return {'error':'Audio headers or tags could not be read. Full audio decode not verified.','signature':signature(p),'size':p.stat().st_size,'format':p.suffix[1:].upper(),'tags':{}}
 
 def canonical_genre(values,s):
@@ -178,10 +182,10 @@ def artist_genres():
 def plan_for(rel,info,s,consensus=None,artist_hints=None,manual_locks=None):
     if info.get('error') or Path(rel).suffix.lower() not in v.REPAIRABLE:return {},[]
     t=info['tags'];values=info['values'];artist=Path(rel).parts[0];changes={}
-    for key in ('artist','albumartist'):
-        if s[key] and values[key]!=[artist]:changes[key]=artist
-    if s['title_cleanup'] and t['title'] and t['title']!=t['title'].strip():changes['title']=t['title'].strip()
     locked=(manual_locks.get(rel,{}) if manual_locks is not None else obj('v7_manual',rel,{}) or {})
+    for key in ('artist','albumartist'):
+        if s[key] and values[key]!=[artist] and key not in locked:changes[key]=artist
+    if s['title_cleanup'] and t['title'] and t['title']!=t['title'].strip():changes['title']=t['title'].strip()
     if s['genre'] and 'genre' not in locked:
         mapped=canonical_genre(values['genre'],s)
         if not mapped and not values['genre'] and consensus:mapped=consensus
@@ -202,45 +206,106 @@ def job_enqueue(kind,actor,body=None):
         c.execute('INSERT INTO v7_jobs VALUES(?,?)',(ident,json.dumps(d)))
     return d
 
-def scan_library(full=False,apply=False,only=None):
+def scan_library(full=False,apply=False,only=None,refresh=False):
     root=v.music_root()
     if not root:m.err(409,'Mount your music library at /music.')
-    s=settings();start=m.now();stats={'status':'running','files':0,'changed':0,'issues':0,'started':start,'current':'','skipped':0,'repaired':0}
+    s=settings();start=m.now();previous=state()
+    stats={'status':'running','phase':'Discovering files','phase_done':0,'phase_total':None,'files':0,'total':None,'changed':0,'issues':0,'started':start,'current':'','skipped':0,'repaired':0,'errors':[],'error_count':0,'retained':0,'folders':0,'full':full,'apply':apply,'failure_streak':previous.get('failure_streak',0)}
     put('v7_runtime','scan',stats)
     with m.db() as c:
         old={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_files')}
+        old_issues=[json.loads(r[0]) for r in c.execute('SELECT body FROM v7_issues')]
+        dismissed={r[0] for r in c.execute('SELECT id FROM v71_dismissed')}
         manual_locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
-    found={};errors=[];folders=defaultdict(list)
+    found={};folders=defaultdict(list);candidates=[];uncertain_dirs=set();uncertain_files=set();unsafe_folders=set()
+    last_update=0
+    def cancelled():return SCAN_CANCEL.is_set()
+    def progress(force=False):
+        nonlocal last_update
+        if force or time.monotonic()-last_update>=0.6:
+            stats['elapsed']=max(0,m.now()-start)
+            stats['rate']=round(stats['files']/max(1,stats['elapsed']),1)
+            put('v7_runtime','scan',stats);last_update=time.monotonic()
+    def finish_cancel():
+        stats.update(status='cancelled',message='Scan stopped. Previous index retained until the next completed scan.' if not stats.get('index_saved') else 'Stopped safely after saving the index; completed edits remain backed up.',finished=m.now(),current='')
+        return stats
+    def relative(p):
+        try:return p.relative_to(root).as_posix()
+        except ValueError:return '.'
+    def record_error(p,e,directory=False):
+        rel=relative(p)
+        stats['error_count']+=1;stats['skipped']+=1
+        if len(stats['errors'])<100:stats['errors'].append({'path':rel,'reason':str(getattr(e,'strerror',None) or e)[:220],'directory':directory})
+        if directory:uncertain_dirs.add(rel)
+        else:uncertain_files.add(rel);unsafe_folders.add(str(p.parent))
+    def walk_error(e):
+        p=Path(e.filename) if e.filename else root
+        record_error(p,e,True)
+    def uncertain(rel):
+        return rel in uncertain_files or '.' in uncertain_dirs or any(str(parent) in uncertain_dirs for parent in Path(rel).parents) or str((root/rel).parent) in unsafe_folders
     try:
-        for directory,dirs,files in os.walk(root,followlinks=False,onerror=lambda e:errors.append(str(e))):
-            dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(directory)/d).is_symlink()]
-            folder=Path(directory)
-            if folder==root:continue
-            for filename in files:
-                p=folder/filename
-                if filename.startswith('.') or p.suffix.lower() not in v.AUDIO or p.is_symlink():continue
-                rel=p.relative_to(root).as_posix()
-                if len(Path(rel).parts)<2:continue
+        # Actually list the root. An existing mount can still be unreadable.
+        try:
+            with os.scandir(root) as entries:next(entries,None)
+        except OSError as e:
+            record_error(root,e,True)
+            raise OSError('Cannot read library root. Grant the container UID/GID read and traverse access; a writable mount is not required.')
+        for directory,dirs,files in os.walk(root,followlinks=False,onerror=walk_error):
+            if cancelled():return finish_cancel()
+            folder=Path(directory);stats['folders']+=1;stats['current']=relative(folder)
+            keep_dirs=[]
+            for d in dirs:
+                if d.startswith('.'):continue
                 try:
-                    stamp=signature(p);info=old.get(rel)
-                    if full or not info or info.get('signature')!=stamp:
-                        info=current_info(p);stats['changed']+=1
-                    found[rel]=info;folders[p.parent.as_posix()].append(rel);stats['files']+=1
-                except OSError:stats['skipped']+=1;continue
-                if stats['files']%100==0:
-                    stats.update(current=rel,elapsed=m.now()-start);put('v7_runtime','scan',stats)
-        if errors or stats['skipped']:raise OSError('Library contains unreadable directories or unstable files; previous index retained.')
+                    if not (folder/d).is_symlink():keep_dirs.append(d)
+                except OSError as e:record_error(folder/d,e,True)
+            dirs[:]=keep_dirs
+            if folder!=root:
+                for filename in files:
+                    p=folder/filename
+                    if filename.startswith('.') or p.suffix.lower() not in v.AUDIO:continue
+                    try:
+                        if not p.is_symlink():candidates.append(p)
+                    except OSError as e:record_error(p,e)
+            stats['discovered']=len(candidates);progress()
+        if '.' in uncertain_dirs:raise OSError('Cannot traverse library root; previous index retained.')
+        stats.update(phase='Reading metadata',phase_done=0,phase_total=len(candidates),total=len(candidates));progress(True)
+        for i,p in enumerate(candidates,1):
+            if cancelled():return finish_cancel()
+            rel=relative(p);stats.update(current=rel,phase_done=i)
+            try:
+                stamp=signature(p)
+                # A recently imported file is safe to read only if its signature stays unchanged.
+                if not os.access(p,os.R_OK):raise PermissionError('File is not readable')
+                info=old.get(rel)
+                if full or not info or info.get('signature')!=stamp:
+                    info=current_info(p);stats['changed']+=1
+                if signature(p)!=stamp or info.get('signature')!=stamp:raise OSError('File changed during scan; retry after import')
+                found[rel]=info;folders[p.parent.as_posix()].append(rel);stats['files']+=1
+            except OSError as e:record_error(p,e)
+            progress()
+        if not found and stats['error_count']:raise OSError('No readable audio files found; previous index retained. See skipped paths.')
+        stats.update(phase='Checking library consistency',phase_done=0,phase_total=len(found));progress(True)
         hints=artist_genres() if s['genre_from_artist'] else {}
         issues=[];dups=defaultdict(list);planned=[]
+        analyzed=0
         for folder,rels in folders.items():
+            if cancelled():return finish_cancel()
+            if folder in unsafe_folders:continue
             genres=[canonical_genre(found[r].get('values',{}).get('genre',[]),s) for r in rels]
             known={g for g in genres if g}
             consensus=next(iter(known)) if len(known)==1 else None
             majority=Counter(g for g in genres if g).most_common(1)
             preferred=majority[0][0] if len(rels)>=3 and majority and majority[0][1]>=2 and majority[0][1]/len(rels)>=2/3 else None
-            album_cover=any(p.suffix.lower() in IMG_EXT and p.is_file() and not p.is_symlink() for p in Path(folder).iterdir()) if s['missing_art'] else False
+            try:album_cover=any(p.suffix.lower() in IMG_EXT and p.is_file() and not p.is_symlink() for p in Path(folder).iterdir()) if s['missing_art'] else False
+            except OSError as e:
+                record_error(Path(folder),e,True);unsafe_folders.add(folder);continue
             for rel in rels:
+                if cancelled():return finish_cancel()
                 p=root/rel;info=found[rel];t=info['tags']
+                analyzed+=1
+                stats.update(phase_done=analyzed,issues=len(issues),current=rel)
+                progress()
                 if info.get('error'):
                     if s['corrupt']:issues.append(issue('corrupted audio',rel,info,info['error']))
                     continue
@@ -262,11 +327,13 @@ def scan_library(full=False,apply=False,only=None):
                     if not info['embedded_art']:issues.append(issue('missing artwork',rel,info,'No local cover or embedded artwork detected.'))
                 if s['duplicates'] and t['title']:
                     dups[(Path(rel).parts[0].casefold(),t['title'].casefold(),round(info['length']))].append(rel)
+                if v.issue_id('metadata',rel) in dismissed:edits={k:val for k,val in edits.items() if k=='genre'};remove=[]
+                if v.issue_id('incorrect genres',rel) in dismissed:edits.pop('genre',None)
                 if apply and (edits or remove or is_single and s['auto_singles']) and (not only or only in ('all','genre','metadata','singles')):
                     if only=='genre':edits={k:x for k,x in edits.items() if k=='genre'};remove=[]
                     elif only=='metadata':edits={k:x for k,x in edits.items() if k!='genre'}
                     elif only=='singles':edits={};remove=[]
-                    fix_single=bool(is_single and s['auto_singles'] and only not in ('genre','metadata'))
+                    fix_single=bool(is_single and v.issue_id('missed singles',rel) not in dismissed and s['auto_singles'] and only not in ('genre','metadata') and not any(k in manual_locks.get(rel,{}) for k in ('artist','albumartist','album')))
                     move=bool(fix_single and p.parent.name.casefold()!='singles')
                     if fix_single:edits.update(album='Singles',artist=Path(rel).parts[0],albumartist=Path(rel).parts[0])
                     if edits or remove or move:planned.append({'path':rel,'signature':info['signature'],'changes':edits,'remove':remove,'move':move})
@@ -275,34 +342,66 @@ def scan_library(full=False,apply=False,only=None):
                 matches=sorted(matches,key=lambda r:(not found[r]['lossless'], -found[r]['bitrate'],r))
                 for rel in matches[1:]:
                     issues.append(issue('duplicates',rel,found[rel],'Same artist, title and approximate duration. Verify this is not another version.',matches=matches[:20],comparison=[{'path':x,'bitrate':found[x]['bitrate'],'format':found[x]['format'],'size':found[x]['size'],'length':found[x]['length'],'lossless':found[x]['lossless']} for x in matches[:20]]))
+        # Retain prior index and issues for inaccessible branches, unstable files, and incomplete folders.
+        # Never manufacture a single/consensus from an incomplete folder.
+        retained={rel:info for rel,info in old.items() if uncertain(rel) and rel not in found}
+        found.update(retained)
+        stats['retained']=len(retained)
+        preserved={x['id']:x for x in old_issues if uncertain(x['path'])}
+        preserved.update({x['id']:x for x in issues if not uncertain(x['path'])})
+        issues=list(preserved.values())
         if len(issues)>MAX_ISSUES:raise ValueError('Issue limit reached.')
+        if cancelled():return finish_cancel()
+        stats.update(phase='Saving library index',phase_total=None,phase_done=0);progress(True)
         with m.db() as c:
             c.execute('DELETE FROM v7_files');c.executemany('INSERT INTO v7_files VALUES(?,?)',[(k,json.dumps(x)) for k,x in found.items()])
             c.execute('DELETE FROM v7_issues');c.executemany('INSERT INTO v7_issues VALUES(?,?)',[(x['id'],json.dumps(x)) for x in issues])
-        stats.update(status='complete',issues=len(issues),counts=dict(Counter(x['kind'] for x in issues)),finished=m.now(),current='',elapsed=m.now()-start)
-        if apply and s['enabled'] and s['auto_apply'] and v.write_enabled():
-            # Bounded batches; re-check safety for every file. Never auto-quarantine.
-            for plan in planned[:250]:
+        stats.update(index_saved=True,status='partial' if stats['error_count'] else 'complete',issues=count_issues(),counts=issue_counts(),finished=m.now(),current='',elapsed=m.now()-start)
+        if stats['error_count']:
+            stats.update(message='Partial scan. Prior records for inaccessible paths retained; automatic writes deferred until a clean scan.',failure_streak=previous.get('failure_streak',0)+1)
+        else:stats['failure_streak']=0
+        if apply and s['enabled'] and s['auto_apply'] and v.write_enabled() and not stats['error_count']:
+            stats.update(status='running',phase='Applying automatic repairs',phase_done=0,phase_total=min(250,len(planned)));progress(True)
+            for i,plan in enumerate(planned[:250],1):
+                if cancelled():return finish_cancel()
+                stats.update(current=plan['path'],phase_done=i)
                 try:
                     repair(plan,'automatic tagger',manual=False);stats['repaired']+=1
-                except Exception as e:stats['deferred']=stats.get('deferred',0)+1;stats['last_deferred']=getattr(e,'detail','File could not be safely edited.')
-                if stats['repaired']%10==0:put('v7_runtime','scan',stats)
+                except Exception as e:
+                    stats['deferred']=stats.get('deferred',0)+1;stats['last_deferred']=str(getattr(e,'detail','File could not be safely edited.'))[:250]
+                    log_deferred(plan['path'],stats['last_deferred'])
+                progress()
             stats['remaining_plans']=max(0,len(planned)-250)
             if stats['repaired']:
-                # Refresh all remaining issues (quality etc.) instead of hiding them after a tag-only repair.
+                # Keep original scan metrics while refreshing issue records after writes.
+                stats.update(phase='Refreshing repaired files',phase_total=None);progress(True)
                 try:
-                    refreshed=scan_library(full=False,apply=False)
-                    stats['counts']=refreshed.get('counts',{})
-                    stats['issues']=refreshed.get('issues',0)
+                    refreshed=scan_library(full=False,apply=False,refresh=True)
+                    stats['counts']=refreshed.get('counts',{});stats['issues']=refreshed.get('issues',0)
+                    if refreshed['status'] in ('partial','cancelled'):stats.update(status=refreshed['status'],message=refreshed.get('message'),errors=refreshed.get('errors',[]),failure_streak=refreshed.get('failure_streak',0))
                 except Exception:stats['refresh_warning']='Repair completed; re-scan to refresh issue list.'
-            else:stats['issues']=count_issues()
+            if stats['status']=='running':stats['status']='complete'
+            stats['issues']=count_issues();stats['counts']=issue_counts()
+        stats.update(phase='Finished',finished=m.now(),current='',elapsed=m.now()-start,phase_total=None)
         return stats
     except Exception as e:
-        stats.update(status='failed',message=str(getattr(e,'detail',e))[:250],finished=m.now());raise
+        stats.update(status='failed',message=str(getattr(e,'detail',e))[:250],finished=m.now(),failure_streak=previous.get('failure_streak',0)+1);raise
     finally:put('v7_runtime','scan',stats)
 
+def issue_counts():
+    with m.db() as c:return dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed) GROUP BY 1"))
+
+def log_deferred(path,reason):
+    # Keep a bounded, deduplicated list instead of one failed job per file.
+    with m.db() as c:
+        row=c.execute("SELECT body FROM v7_runtime WHERE id='deferred'").fetchone()
+        d=json.loads(row[0]) if row else {}
+        d[path]={'path':path,'reason':reason,'ts':m.now(),'attempts':d.get(path,{}).get('attempts',0)+1}
+        d=dict(sorted(d.items(),key=lambda x:x[1]['ts'],reverse=True)[:200])
+        c.execute("INSERT INTO v7_runtime VALUES('deferred',?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",(json.dumps(d),))
+
 def count_issues():
-    with m.db() as c:return c.execute('SELECT COUNT(*) FROM v7_issues').fetchone()[0]
+    with m.db() as c:return c.execute('SELECT COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed)').fetchone()[0]
 
 def guard(p):
     if not v.write_enabled():m.err(409,'Read-only mode. Use /music:rw and MUSIC_LIBRARY_WRITE_ENABLED=true only after backing up.')
@@ -329,6 +428,11 @@ def inspect_plan(body):
     signature=body.get('signature')
     if signature is not None and signature!=info['signature']:m.err(409,'File changed since review. Reload.')
     changes=validate_changes(body.get('changes',{}))
+    learn=body.get('learn_genre') is True
+    if learn:
+        source=info['tags'].get('genre','').strip()
+        if len(settings()['mappings'])>=1000 and source.casefold() not in settings()['mappings']:m.err(400,'Genre map is full.')
+        if not source or len(source)>120 or source in settings()['genres'] or 'genre' not in changes:m.err(400,'Learning requires a non-approved source genre and an approved replacement.')
     remove=body.get('remove',[])
     if not isinstance(remove,list) or len(remove)>80 or not all(x in info['extra'] for x in remove):m.err(400,'Only detected extra fields may be removed.')
     move=body.get('move') is True
@@ -336,11 +440,11 @@ def inspect_plan(body):
     if move:
         if not singleton(p):m.err(409,'Folder does not contain exactly one audio file.')
         artist=p.relative_to(v.music_root()).parts[0]
-        changes=changes|{'album':'Singles','artist':artist,'albumartist':artist}
+        changes={'artist':artist,'albumartist':artist}|changes|{'album':'Singles'}
         dest=v.safe_path(str(Path(artist)/'Singles'/p.name))
         if dest.exists():m.err(409,'Destination exists. Review duplicate first.')
     if not changes and not remove and not move:m.err(400,'No changes selected.')
-    return {'path':str(p.relative_to(v.music_root())),'signature':info['signature'],'current':info['tags'],'changes':changes,'remove':remove,'move':move,'destination':str(dest.relative_to(v.music_root()))}
+    return {'path':str(p.relative_to(v.music_root())),'signature':info['signature'],'current':info['tags'],'changes':changes,'remove':remove,'move':move,'destination':str(dest.relative_to(v.music_root())),'learn_genre':learn}
 
 def digest_file(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -386,10 +490,18 @@ def repair(body,actor,manual=True):
             tmp.unlink(missing_ok=True)
         record.update(status='complete',after=signature(dest));put('v7_repairs',rid,record)
         lock=dict(record['old_manual'] or {})
-        if manual and 'genre' in plan['changes']:lock['genre']=plan['changes']['genre']
+        if manual:
+            for key in ('genre','artist','albumartist','album'):
+                if key in plan['changes']:lock[key]=plan['changes'][key]
+        deferred=obj('v7_runtime','deferred',{}) or {}
+        if plan['path'] in deferred:deferred.pop(plan['path']);put('v7_runtime','deferred',deferred)
         if lock:put('v7_manual',plan['destination'],lock)
         if dest!=p:
             with m.db() as c:c.execute('DELETE FROM v7_manual WHERE path=?',(plan['path'],))
+        if manual and plan.get('learn_genre'):
+            conf=settings();conf['mappings']=dict(conf['mappings'])
+            conf['mappings'][plan['current']['genre'].strip().casefold()]=plan['changes']['genre']
+            put('v7_settings',1,validate_settings({'mappings':conf['mappings']},conf))
         mark_changed(plan['path'],plan['destination']);v.audit(actor,'metadata repaired',plan['path'])
         put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()})
         return record
@@ -468,7 +580,7 @@ def process_job():
         with JOB_LOCK,m.db() as c:
             row=c.execute("SELECT id,body FROM v7_jobs WHERE json_extract(body,'$.status')='queued' ORDER BY json_extract(body,'$.created'),rowid LIMIT 1").fetchone()
             if not row:return False
-            ident=row[0];job=json.loads(row[1]);job.update(status='running',started=m.now());c.execute('UPDATE v7_jobs SET body=? WHERE id=?',(json.dumps(job),ident))
+            ident=row[0];job=json.loads(row[1]);SCAN_CANCEL.clear();job.update(status='running',started=m.now());c.execute('UPDATE v7_jobs SET body=? WHERE id=?',(json.dumps(job),ident))
         body=job['body'];errors=[];results=[]
         try:
             with v.LOCK:
@@ -483,26 +595,27 @@ def process_job():
             if results and job['kind'] in ('repair','quarantine','undo'):
                 try:scan_library(full=False,apply=False)
                 except Exception:job['refresh_warning']='Changes completed; scan again to refresh issues.'
-            job.update(status='partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
+            job.update(status=results[0]['status'] if job['kind']=='scan' and results else 'partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
         except Exception as e:job.update(status='failed',errors=[{'error':str(getattr(e,'detail',e))[:300]}],finished=m.now())
         put('v7_jobs',ident,job)
         if settings()['nav_rescan'] and (obj('v7_runtime','rescan_pending',{}) or {}).get('pending'):
             try:rescan()
             except Exception:pass
         return True
-    finally:v.SCAN_LOCK.release();WORK_LOCK.release()
+    finally:SCAN_CANCEL.clear();v.SCAN_LOCK.release();WORK_LOCK.release()
 
 def maintenance(stop):
     with m.db() as c:
         for r in c.execute("SELECT id,body FROM v7_jobs WHERE json_extract(body,'$.status')='running'").fetchall():
             d=json.loads(r[1]);d.update(status='interrupted',finished=m.now(),errors=[{'error':'Application restarted. Review any prepared repair before retrying.'}]);c.execute('UPDATE v7_jobs SET body=? WHERE id=?',(json.dumps(d),r[0]))
+    if state().get('status')=='running':put('v7_runtime','scan',state()|{'status':'interrupted','finished':m.now(),'message':'Application restarted during scan.'})
     if stop.wait(8):return
     while not stop.is_set():
         try:
             s=settings();last=(state().get('finished') or 0)
             if m.config() and v.music_root() and s['enabled'] and (s['watch_changes'] or s['scheduled_scan']):
                 interval=min(s['interval_minutes'],5) if s['watch_changes'] else s['interval_minutes']
-                if m.now()-last>=interval*60:
+                if m.now()-last>=max(interval*60,min(3600,60*2**min(6,state().get('failure_streak',0))) if state().get('failure_streak') else 0):
                     try:job_enqueue('scan','automatic tagger',{'full':False,'apply':s['auto_apply']})
                     except m.HTTPException:pass
             process_job()
@@ -514,9 +627,9 @@ def status(req:Request):
     m.who(req,True)
     s=settings()
     with m.db() as c:
-        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues GROUP BY 1"))
+        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed) GROUP BY 1"))
         num=c.execute('SELECT COUNT(*) FROM v7_files').fetchone()[0]
-    return state()|{'counts':counts,'issues':sum(counts.values()),'indexed':num,'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'enabled':s['enabled'],'auto_apply':s['auto_apply'],'rescan_pending':(obj('v7_runtime','rescan_pending',{}) or {}).get('pending',False)}
+    st=state();return st|{'counts':counts,'issues':st.get('issues',0) if st.get('status')=='running' else sum(counts.values()),'indexed':num,'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'enabled':s['enabled'],'auto_apply':s['auto_apply'],'rescan_pending':(obj('v7_runtime','rescan_pending',{}) or {}).get('pending',False)}
 
 @m.app.post('/api/v7/scan')
 def start_scan(body:dict,req:Request):
@@ -531,10 +644,10 @@ def start_scan(body:dict,req:Request):
 @m.app.get('/api/v7/issues')
 def issues(req:Request,kind:str='',q:str='',offset:int=0):
     m.who(req,True);offset=max(0,offset)
-    clause="WHERE (?='' OR json_extract(body,'$.kind')=?) AND (?='' OR instr(lower(json_extract(body,'$.path')),?)>0)"
+    clause="WHERE id NOT IN (SELECT id FROM v71_dismissed) AND (?='' OR json_extract(body,'$.kind')=?) AND (?='' OR instr(lower(json_extract(body,'$.path')),?)>0)"
     args=(kind,kind,q[:200].casefold(),q[:200].casefold())
     with m.db() as c:
-        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues GROUP BY 1"));total=c.execute('SELECT COUNT(*) FROM v7_issues '+clause,args).fetchone()[0]
+        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues WHERE id NOT IN (SELECT id FROM v71_dismissed) GROUP BY 1"));total=c.execute('SELECT COUNT(*) FROM v7_issues '+clause,args).fetchone()[0]
         rows=[json.loads(r[0]) for r in c.execute('SELECT body FROM v7_issues '+clause+" ORDER BY json_extract(body,'$.path') LIMIT 30 OFFSET ?",(*args,offset))]
     return {'counts':counts,'rows':rows,'total':total,'offset':offset}
 
@@ -600,7 +713,11 @@ def cancel(body:dict,req:Request):
     u=m.who(req,True)
     with JOB_LOCK:
         d=obj('v7_jobs',str(body.get('id','')))
-        if not d or d['status']!='queued':m.err(409,'Only queued jobs can be cancelled.')
+        if not d or d['status'] not in ('queued','running'):m.err(409,'Only queued jobs or running scans can be cancelled.')
+        if d['status']=='running':
+            if d['kind']!='scan':m.err(409,'An active file repair cannot be interrupted.')
+            SCAN_CANCEL.set()
+            return d|{'cancel_requested':True}
         d.update(status='cancelled',finished=m.now());put('v7_jobs',d['id'],d)
     v.audit(u['name'],'maintenance job cancelled',d['id']);return d
 

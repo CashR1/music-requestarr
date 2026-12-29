@@ -231,7 +231,7 @@ def resolve(mid,name):
             try:mb=m.public_metadata('mb','/ws/2/artist/'+mid,{'inc':'url-rels','fmt':'json'})
             except Exception:pass
     if s['artwork_deezer'] and attempt('Deezer',lambda:deezer_art(mid,name,groups,mb)):return
-    key=os.getenv('FANART_API_KEY','')
+    key=m.v71.fanart_key()
     def fanart():
         if not key:return None
         data=http('https://api.fanart.tv/v3/music/'+mid,{'api_key':key},True) or {}
@@ -324,7 +324,7 @@ def list_art(req:Request,q:str='',status:str='',offset:int=0):
     allrows=sorted(artists.values(),key=lambda d:(d.get('status')=='available',str(d.get('name','')).casefold()))
     counts={k:sum(1 for d in allrows if d.get('status')==k) for k in ('available','missing','not checked')}
     filtered=[d for d in allrows if (not status or d.get('status')==status) and q.casefold() in str(d.get('name','')).casefold()]
-    return {'rows':filtered[offset:offset+30],'total':len(filtered),'counts':counts,'queued':len(queued),'offset':offset,'fanart_key_set':bool(os.getenv('FANART_API_KEY'))}
+    return {'rows':filtered[offset:offset+30],'total':len(filtered),'counts':counts,'queued':len(queued),'offset':offset,'fanart_key_set':bool(m.v71.fanart_key())}
 
 @m.app.post('/api/v7/artwork/retry')
 def retry(req:Request,body:dict):

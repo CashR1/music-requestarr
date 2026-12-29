@@ -21,7 +21,7 @@ class V050(unittest.TestCase):
         self.assertEqual(len(self.client.get('/api/requests').json()),1)
         self.assertEqual(m.config()['lidarr_key'],'test-secret')
         with m.db() as c:self.assertEqual(c.execute('SELECT count(*) FROM v4_badges').fetchone()[0],1)
-        self.assertEqual(self.client.get('/healthz').json()['version'],'0.7.0')
+        self.assertEqual(self.client.get('/healthz').json()['version'],'0.7.1')
 
     def test_artist_enrichment_queue_and_attribution(self):
         self.setup_portal()

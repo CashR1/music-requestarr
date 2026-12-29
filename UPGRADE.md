@@ -1,3 +1,19 @@
+# Upgrade from v0.7.0 to v0.7.1
+
+1. Back up the existing Requestarr /data volume (including the repair-backups and artwork directories) and take a snapshot of the music dataset. Stop the standalone music tagger before turning on automatic edits.
+2. Extract the source ZIP into the existing GitHub Desktop repository, preserving its .git directory. Commit, push, and publish release tag `v0.7.1`. Wait for CI and GHCR to build and publish the image.
+3. Keep your existing TrueNAS compose service, named data volume, environment, port, and mounts. Change only the image tag to `ghcr.io/cashr1/music-requestarr:0.7.1`. Retain `MUSIC_LIBRARY_ROOT: /music`. Initial preview scans support `MUSIC_LIBRARY_WRITE_ENABLED: 'false'` and `/mnt/MediaTank/mediatank/music/library:/music:ro`. Your existing settings and keys are retained.
+4. Your previously reported library mode `0700 root:root` denies the default container UID/GID 10001 access. In TrueNAS Datasets → Permissions, grant that UID read/traverse access to the root and descendants while preserving existing ACL entries. Check Settings → Connections → Check permissions, and run a preview scan. Writing flags do not fix read permissions. For actual edits, grant modify access, enable the write environment flag and change the mount to `:rw`. Enable automatic apply in Automatic Tagger only after checking the preview and backups.
+5. Configure service URL/key updates under Settings → Connections. For Wanted automation mount the actual Soularr data folder read-only at `/soularr-data`, set `SOULARR_DATA_DIR: /soularr-data`, and run Preview automatic pauses. Enable automatic album pauses and cooldown retries only if desired.
+6. Run a full preview scan. Inspect progress and any skipped paths. Partial scans keep existing records for inaccessible paths and do not auto-write.
+
+## Restoring a database backup
+Use a trusted offline copy of the saved SQLite backup. It includes secrets and private account records. Stop Requestarr completely (and prevent restart) before restoring. Preserve the current /data volume with a snapshot/copy. In the stopped volume replace `requests.sqlite3` using the chosen backup; remove stale `requests.sqlite3-wal` and `requests.sqlite3-shm` from the stopped instance after the snapshot. Keep ownership UID/GID 10001 and mode 0600. Restore the corresponding music dataset and /data repair-backups/artwork files if required. Start Requestarr and verify settings, users, and preview scans before re-enabling writes. A database backup does not restore the audio files. For only automation/genre choices, use the non-secret configuration JSON restore in Automatic Tagger; it disables automatic mutations.
+
+---
+
+Historical installation instructions:
+
 # Upgrade from v0.6.1 to v0.7.0
 
 1. Snapshot the existing Requestarr data volume and music dataset. Keep the same app name, port, existing data volume and environment variables. This release creates additive database tables.

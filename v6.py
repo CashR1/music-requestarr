@@ -561,16 +561,8 @@ def maintenance(stop):
                             try:restore(cfg,'album',pause['ident'],'automation cooldown')
                             except Exception:LOG.warning('Cooldown restore deferred for %s',pause['ident'])
                     if s['auto_pause_albums']:
-                        w=wanted(cfg)
-                        if w['complete'] and w['attempts_available']:
-                            for r in [r for r in w['rows'] if r['state']=='repeated failures'][:5]:
-                                # Do not pause repeatedly on the exact same Soularr failure record.
-                                key='cooldown:'+str(r['id']);evidence=[r['attempts'],r['last_failed']]
-                                if (m.v7.obj('v7_runtime',key,{}) or {}).get('evidence')==evidence:continue
-                                try:
-                                    pause_album(cfg,r['id'],'automation')
-                                    m.v7.put('v7_runtime',key,{'evidence':evidence,'ts':m.now()})
-                                except Exception:LOG.warning('Automatic monitoring pause skipped for album %s',r['id'])
+                        result=m.v71.auto_pause_cycle(cfg)
+                        if result.get('note'):m.v7.put('v7_runtime','wanted-auto-last',result|{'checked':m.now()})
                 if day!=last_day:
                     last_day=day
                     if s['daily_report']:
