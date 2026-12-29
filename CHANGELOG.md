@@ -1,3 +1,14 @@
+# v0.7.6
+
+- One-click manual genre corrections; batch high-confidence/all suggested corrections across matching pages, with compact queue summaries.
+- Recognize a single approved genre in a mixed tag, prefer exact learned combinations, and show review suggestions for album/artist evidence or a more specific compatible genre.
+- Optionally remember confirmed normalized genre combinations; forget them from Genre Manager.
+- Contextual bulk actions for the entire filtered library, selected artists, albums, or songs. Normalize Artist combines the two canonical artist fields, redundant artist fields and artist-specific IDs; preserve other MusicBrainz identifiers.
+- Dedicated Music Stack Metadata Editor: search, sort, select across pages, edit/clear supported common tags and selected existing custom text tags; observe raw metadata without rewriting unrelated fields.
+- Configurable 1–4 concurrent workers for new bulk repair jobs, safe pause/resume/cancel/retry, progress/rate/ETA, initial import preflight caching with fresh checks before publish, one deferred incremental refresh per queue drain.
+- Allow consecutive repairs of a verified unchanged Requestarr replacement without the new-import settling delay.
+- Preserve prior ACL-safe temporary file publication, write permissions, existing data, backup settings and manual locks for automatic repairs.
+
 # v0.7.5
 
 - Handle a restricted chmod on newly created repair files without dropping capabilities, changing the dataset ACL, or silently ignoring real write/rename failures.

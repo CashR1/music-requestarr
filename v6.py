@@ -401,8 +401,8 @@ def repair_one(row,move,actor):
         if f is None:raise ValueError('unsupported audio')
         if f.tags is None:f.add_tags()
         for key,value in preview['changes'].items():f[key]=[value]
-        # Release identifiers can split a consolidated Singles album in Navidrome.
-        for key in ('musicbrainz_albumid','musicbrainz_releasegroupid','musicbrainz_albumartistid','musicbrainz_artistid'):
+        # Preserve recording and release identity; remove only artist identifiers.
+        for key in ('musicbrainz_albumartistid','musicbrainz_artistid'):
             if key in f:del f[key]
         f.save()
         t=tags(tmp)

@@ -130,11 +130,11 @@ def retry_preview(body:dict,req:Request):
             try:
                 if t.signature(t.safe_file(p['path']))!=p['signature']:continue
                 if not all(v72.still_active(c,x,p['signature'],conf) for x in p['source_ids']):continue
-                t.validate_changes(p['changes'])
+                t.validate_changes(p['changes'],p.get('editor') is True)
                 if p.get('move') and not t.singleton(t.safe_file(p['path'])):continue
                 plans.append(p)
             except Exception:continue
-    summary={'id':uuid.uuid4().hex,'action':'fix','selected':len(items),'eligible':len(plans),'covered':len(plans),'skipped':len(items)-len(plans),'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3],**m.v73.estimate_backup(plans,conf),'backup_free':shutil.disk_usage(m.DATA).free}
+    summary={'id':uuid.uuid4().hex,'action':'fix','selected':len(items),'eligible':len(plans),'covered':len(plans),'skipped':len(items)-len(plans),'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3],'fast':True,**m.v73.estimate_backup(plans,conf),'backup_free':shutil.disk_usage(m.DATA).free}
     return v72.save_draft(u,summary,plans)
 
 def quote_path(path):return quote(path,safe='')
@@ -167,4 +167,4 @@ def live(req:Request):
     jobs=[]
     for r in rows:
         d=json.loads(r[0]);jobs.append({k:d[k] for k in ('id','kind','actor','status','created','progress','message') if k in d})
-    return {'scan':t.state(),'repair':t.obj('v7_runtime','active-repair',{}) or {},'jobs':jobs,'enabled':conf['enabled'],'auto_apply':conf['auto_apply'],'watch':conf['watch_changes'],'rescan_pending':bool((t.obj('v7_runtime','rescan_pending',{}) or {}).get('pending'))}
+    return {'scan':t.state(),'repair':t.obj('v7_runtime','active-repair',{}) or {},'jobs':jobs,'active_repairs':m.v76.active_repairs(),'enabled':conf['enabled'],'auto_apply':conf['auto_apply'],'watch':conf['watch_changes'],'rescan_pending':bool((t.obj('v7_runtime','rescan_pending',{}) or {}).get('pending'))}

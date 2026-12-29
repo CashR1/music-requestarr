@@ -1,3 +1,21 @@
+# Upgrade from v0.7.5 to v0.7.6
+
+1. Extract the source ZIP over the repository, preserving .git. Commit, push and publish tag v0.7.6. Wait for CI and GHCR publishing.
+2. Keep your existing TrueNAS YAML, /data volume, music mount, UID, ACL and credentials. Update only:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.7.6
+   ```
+
+3. Run an incremental preview scan after upgrading to refresh old metadata issue counts under the new artist-only ID policy. This reuses unchanged audio metadata. A full scan is optional if you want to detect newly recognized custom artist fields not recorded in the older index.
+4. In Automatic Tagger, review Normalize Artist, the optional remembered genre combinations, and concurrent bulk workers (default 2, range 1–4). Apply high-confidence genre corrections or choose a replacement and Apply. Check Job Queue for progress.
+5. In Library Fixes, use the Bulk repair action selector, then Apply to all matching artists (or Fix selected). Normalize Artist applies only to matching metadata findings and preserves release/recording IDs. For edits to any indexed file, including clean files, open Music Stack > Metadata Editor.
+6. Test representative FLAC and MP3 edits on your actual TrueNAS dataset first. Existing no-backup tag-only policy and ACL-safe copy handling remain. This upgrade cannot restore identifiers removed by older releases without a backup.
+
+Existing queued jobs are retained and can be cancelled from Job Queue; a job interrupted by a restart is still marked interrupted. New fast jobs use the worker setting. No database reset or mount/capability change is required.
+
+---
+
 # Upgrade from v0.7.4 to v0.7.5
 
 1. Extract the source ZIP over your repository, preserving .git. Commit and push, create tag v0.7.5, and wait for CI and GHCR publishing.

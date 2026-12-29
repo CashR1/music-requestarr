@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.7.5'
+VERSION = '0.7.6'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -348,7 +348,8 @@ async def security(req,call_next):
         if req.headers.get('X-Music-Requests')!='1': return JSONResponse({'detail':'Missing same-origin request header.'},403)
         if req.headers.get('sec-fetch-site')=='cross-site': return JSONResponse({'detail':'Cross-site requests blocked.'},403)
         try:
-            if int(req.headers.get('content-length','0'))>(12*1024*1024 if req.url.path=='/api/v7/artwork/upload' else 65536): return JSONResponse({'detail':'Request too large.'},413)
+            limit=12*1024*1024 if req.url.path=='/api/v7/artwork/upload' else 2*1024*1024 if req.url.path in ('/api/v76/editor-plan','/api/v76/genre-batch') else 512*1024 if req.url.path in ('/api/v7/settings','/api/v7/config-import') else 65536
+            if int(req.headers.get('content-length','0'))>limit: return JSONResponse({'detail':'Request too large.'},413)
         except ValueError: return JSONResponse({'detail':'Invalid request.'},400)
     res=await call_next(req)
     res.headers['X-Content-Type-Options']='nosniff';res.headers['X-Frame-Options']='DENY';res.headers['Referrer-Policy']='no-referrer'
@@ -874,7 +875,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.7.5 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.7.6 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
@@ -1135,3 +1136,4 @@ SCHEMA += v73.SCHEMA
 import v74
 SCHEMA += v74.SCHEMA
 import v75
+import v76

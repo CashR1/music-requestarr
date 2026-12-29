@@ -6,6 +6,7 @@ import app as m
 import v7 as t
 import v6 as v
 import fileops
+from concurrent.futures import ThreadPoolExecutor
 
 LOG=logging.getLogger('music-requestarr.bulk')
 SCHEMA="""
@@ -49,6 +50,7 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation=''):
     changes=dict(row.get('suggested') or {});remove=list(row.get('remove') or [])
     move=False;tags=row.get('tags') or {}
     if kind in ('incorrect genres','missing genres','inconsistent genres'):
+        if row.get('genre_confidence')=='medium' and not genre:return None
         if genre and (operation=='genre' or not changes.get('genre')):changes={'genre':genre}
         changes={k:x for k,x in changes.items() if k=='genre' and x in conf['genres']}
     elif kind=='missed singles':
@@ -69,8 +71,12 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation=''):
         if operation not in ('singles_folder','singles_tags') and conf['albumartist'] and not (locks or {}).get('albumartist'):changes['albumartist']=parts[0]
     if kind=='metadata':
         changes={k:x for k,x in changes.items() if conf.get('title_cleanup' if k=='title' else k,True)}
-        remove=[k for k in remove if conf['remove_mbid' if 'musicbrainz' in k.casefold() else 'extra_fields']]
-        if operation=='metadata_artist':changes={k:x for k,x in changes.items() if k=='artist'};remove=[]
+        remove=[k for k in remove if t.artist_extra(k) and conf['remove_mbid' if t.artist_id(k) else 'extra_fields']]
+        if operation=='metadata_normalize':
+            # The combined operation always targets only artist identities.
+            changes={k:x for k,x in changes.items() if k in ('artist','albumartist')}
+            remove=[k for k in remove if t.artist_extra(k)]
+        elif operation=='metadata_artist':changes={k:x for k,x in changes.items() if k=='artist'};remove=[]
         elif operation=='metadata_albumartist':changes={k:x for k,x in changes.items() if k=='albumartist'};remove=[]
         elif operation=='metadata_cleanup':changes={};
     changes={k:x for k,x in changes.items() if k in t.TAG_KEYS and isinstance(x,str) and x.strip() and len(x)<=300 and not any(ord(c)<32 for c in x) and (k!='genre' or x in conf['genres'])}
@@ -107,7 +113,7 @@ def selection(body,c,conf):
 def create_plan(body:dict,req:Request):
     u=m.who(req,True);conf=t.settings()
     action=body.get('action','fix');genre=body.get('genre','');operation=body.get('operation','')
-    if operation not in ('','genre','singles_folder','singles_tags','singles_both','metadata_artist','metadata_albumartist','metadata_cleanup'):m.err(400,'Unknown group action.')
+    if operation not in ('','genre','singles_folder','singles_tags','singles_both','metadata_artist','metadata_albumartist','metadata_cleanup','metadata_normalize'):m.err(400,'Unknown group action.')
     if operation=='genre' and not genre:m.err(400,'Choose an approved genre.')
     if action not in ('fix','dismiss'):m.err(400,'Unknown issue action.')
     if not isinstance(genre,str) or genre and genre not in conf['genres']:m.err(400,'Choose an approved genre.')
@@ -118,6 +124,7 @@ def create_plan(body:dict,req:Request):
     with m.db() as c:
         rows=selection(body,c,conf)
         locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
+        indexed={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_files')} if operation=='metadata_normalize' else {}
     if operation=='genre':rows=[r for r in rows if r['kind'] in ('incorrect genres','missing genres','inconsistent genres')]
     elif operation.startswith('singles_'):rows=[r for r in rows if r['kind']=='missed singles']
     elif operation.startswith('metadata_'):rows=[r for r in rows if r['kind']=='metadata']
@@ -128,7 +135,12 @@ def create_plan(body:dict,req:Request):
     else:
         grouped={};conflicts=set()
         for r in rows:
-            p=inline_plan(r,conf,genre,move,locks.get(r['path'],{}),operation)
+            if operation=='metadata_normalize':
+                info=indexed.get(r['path'],{});desired=Path(r['path']).parts[0]
+                ch={k:desired for k in ('artist','albumartist') if info.get('values',{}).get(k)!=[desired]}
+                rm=[k for k in info.get('extra',[]) if t.artist_extra(k)]
+                p={'path':r['path'],'signature':r['signature'],'changes':ch,'remove':rm,'move':False,'source_ids':[r['id']]} if info and not info.get('error') and r.get('repairable') and (ch or rm) else None
+            else:p=inline_plan(r,conf,genre,move,locks.get(r['path'],{}),operation)
             if not p:skipped+=1;continue
             prior=grouped.get(p['path'])
             if prior:
@@ -140,16 +152,26 @@ def create_plan(body:dict,req:Request):
         skipped=len(rows)-sum(len(p['source_ids']) for p in plans)
     ident=uuid.uuid4().hex
     estimate=m.v73.estimate_backup(plans,conf) if action=='fix' else {'backup_bytes':0,'backup_mode':conf['backup_mode'],'full_backups':0,'metadata_backups':0,'no_backups':0}
-    summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,**estimate,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3]}
+    summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,**estimate,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3],'fast':body.get('fast') is True}
     if action=='fix' and body.get('learn_genre') is True:
         with m.db() as c:
-            sources={path:json.loads(raw or '[]') for path,raw in c.execute("SELECT path,json_extract(body,'$.values.genre') FROM v7_files")} 
-        for p in plans:
-            values=sources.get(p['path'],[]);source=values[0] if len(values)==1 else '';p['learn_genre']=bool(p['changes'].get('genre') and source and t.gr.normalize(source) not in t.approved_map(tuple(conf['genres'])) and len(source)<=120 and not re.search(r'[;,|/]',source))
+            sources={path:json.loads(raw or '[]') for path,raw in c.execute("SELECT path,json_extract(body,'$.values.genre') FROM v7_files")}
+        if summary['fast']:
+            choices={}
+            for p in plans:
+                values=sources.get(p['path'],[]);target=p['changes'].get('genre')
+                if target and values and any(x.strip() for x in values) and not (len(values)==1 and values[0] in conf['genres']):
+                    key=m.v76.combo_key(values)
+                    if len(key)<=2400 and len(values)<=20:choices.setdefault(key,set()).add(target)
+            rules=[{'action':'learn','key':key,'target':next(iter(targets)),'previous':conf['genre_combinations'].get(key)} for key,targets in choices.items() if len(targets)==1 and conf['genre_combinations'].get(key)!=next(iter(targets))]
+            if rules:m.v76.rule_settings(conf,rules);summary['genre_rules']=rules
+        else:
+            for p in plans:
+                values=sources.get(p['path'],[]);source=values[0] if len(values)==1 else '';p['learn_genre']=bool(p['changes'].get('genre') and source and t.gr.normalize(source) not in t.approved_map(tuple(conf['genres'])) and len(source)<=120 and not re.search(r'[;,|/]',source))
     return save_draft(u,summary,plans)
 
 def save_draft(u,summary,plans):
-    if not plans and not summary.get('genre_rule'):return summary|{'id':None}
+    if not plans and not summary.get('genre_rule') and not summary.get('genre_rules'):return summary|{'id':None}
     ident=summary['id']
     with m.db() as c:
         c.execute("DELETE FROM v72_plans WHERE state='draft' AND created<?",(m.now()-900,))
@@ -189,9 +211,13 @@ def apply(body:dict,req:Request):
         data=json.loads(row['body']);summary=data['summary']
         if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
         if summary['action']=='fix' and summary['eligible'] and not v.write_enabled():m.err(409,'Music library writes are disabled.')
+        queued=m.v76.queued_genres(c) if summary.get('genre_groups') or summary.get('genre_group') else {}
+        if summary.get('genre_groups') and any(g['id'] in queued for g in summary['genre_groups']):m.err(409,'A selected genre group is already queued or running.')
+        if summary.get('genre_group') and summary['genre_group'] in queued:m.err(409,'A correction for this genre group is already queued or running.')
         if summary.get('genre_group') and c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running') AND json_extract(body,'$.body.genre_group')=?",(summary['genre_group'],)).fetchone():m.err(409,'A correction for this genre group is already queued or running.')
         if c.execute("SELECT COUNT(*) FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running')").fetchone()[0]>=200:m.err(409,'Maintenance queue is full.')
         job={'id':uuid.uuid4().hex,'kind':'bulk '+summary['action'],'actor':u['name'],'status':'queued','created':m.now(),'body':{'plan':ident,'total':summary['eligible'],'selected':summary['selected'],'skipped':summary['skipped'],'backup_bytes':summary['backup_bytes']}}
+        if summary.get('genre_groups'):job['body'].update(genre_groups=summary['genre_groups'],genre_label=summary['genre_label'],target=summary['target'])
         if summary.get('genre_group'):job['body'].update(genre_group=summary['genre_group'],genre_label=summary['genre_label'],target=summary['target'])
         c.execute('INSERT INTO v7_jobs VALUES(?,?)',(job['id'],json.dumps(job)))
         c.execute("UPDATE v72_plans SET state='queued' WHERE id=?",(ident,))
@@ -210,55 +236,67 @@ def run_batch(job):
         r=c.execute('SELECT body,state FROM v72_plans WHERE id=?',(ident,)).fetchone()
         if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
         data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
-    action=data['summary']['action'];items=data['items'];errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=0;checked=0;last=0;conf=t.settings()
+    action=data['summary']['action'];items=data['items'];errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=checked=0;last=0;conf=t.settings();start=time.monotonic()
+    workers=conf['repair_workers'] if data['summary'].get('fast') and action=='fix' else 1
     if action=='fix' and data['summary'].get('backup_mode','full')!=conf['backup_mode']:
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled',body='{}' WHERE id=?",(ident,))
         m.err(409,'Backup policy changed. Preview again.')
     def progress(force=False):
         nonlocal last
         if force or time.monotonic()-last>=0.8:
-            job.update(progress={'done':checked,'total':len(items),'succeeded':done,'failed':failed},errors=errors[:30])
+            elapsed=max(.01,time.monotonic()-start);rate=checked/elapsed
+            job.update(progress={'done':checked,'total':len(items),'succeeded':done,'failed':failed,'elapsed':round(elapsed,1),'rate':round(rate,2),'eta':round((len(items)-checked)/rate) if rate else None,'workers':workers},errors=errors[:30])
             t.put('v7_jobs',job['id'],job);last=time.monotonic()
-    rule_applied=False
+    def execute(p):
+        try:
+            if action=='dismiss':
+                with m.db() as c:
+                    d=still_active(c,p['id'],p.get('signature'),conf)
+                    if not d:m.err(409,'Issue changed or was already resolved.')
+                    d.update(actor=job['actor'],ts=m.now());c.execute('INSERT OR REPLACE INTO v71_dismissed VALUES(?,?)',(p['id'],json.dumps(d)))
+            else:
+                with m.db() as c:
+                    if not all(still_active(c,x,p['signature'],conf) for x in p['source_ids']):m.err(409,'Issue changed or was already resolved.')
+                t.repair(p,job['actor'])
+            return None
+        except Exception as e:return e
+    rule_applied=False;has_rule=bool(data['summary'].get('genre_rule') or data['summary'].get('genre_rules'))
     try:
-        if data['summary'].get('genre_rule') and not t.SCAN_CANCEL.is_set():
+        if has_rule and not t.SCAN_CANCEL.is_set():
             if items and not v.write_enabled():m.err(409,'Music library writes are disabled.')
-            m.v74.activate_genre_rule(data['summary']['genre_rule'],job['actor']);rule_applied=True
-            conf=t.settings()
-        for p in items:
-            if t.SCAN_CANCEL.is_set():break
-            checked+=1
-            try:
-                if action=='dismiss':
-                    with m.db() as c:
-                        d=still_active(c,p['id'],p.get('signature'),conf)
-                        if not d:m.err(409,'Issue changed or was already resolved.')
-                        d.update(actor=job['actor'],ts=m.now())
-                        c.execute('INSERT OR REPLACE INTO v71_dismissed VALUES(?,?)',(p['id'],json.dumps(d)))
+            if data['summary'].get('genre_rules'):m.v76.activate_rules(data['summary']['genre_rules'],job['actor'])
+            else:m.v74.activate_genre_rule(data['summary']['genre_rule'],job['actor'])
+            rule_applied=True;conf=t.settings()
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            while checked<len(items):
+                m.v76.wait_pause(job)
+                if t.SCAN_CANCEL.is_set():break
+                # Bound in-flight operations and permission-failure streak. Moves
+                # and per-file rule learning are serialized.
+                n=min(workers,3-permission_streak,len(items)-checked)
+                if items[checked].get('move') or items[checked].get('learn_genre'):n=1
                 else:
-                    with m.db() as c:
-                        if not all(still_active(c,x,p['signature'],conf) for x in p['source_ids']):m.err(409,'Issue changed or was already resolved.')
-                    # Existing repair() rechecks the file signature, confirmed move, ACL,
-                    # import queue, backup space and metadata before atomically publishing.
-                    t.repair(p,job['actor'])
-                done+=1;permission_streak=0
-            except Exception as e:
-                failed+=1;retry.append(p)
-                permission_streak=permission_streak+1 if fileops.permission_error(e) else 0
-                reason=str(getattr(e,'detail',e))[:250]
-                if len(errors)<30:errors.append({'path':p.get('path',''),'error':reason})
-                if action=='fix' and permission_streak>=3:
-                    stop_reason='Stopped after 3 consecutive filesystem permission errors. Remaining files were not attempted.';break
-                if action=='fix' and 'Insufficient space' in reason:break
-                if action=='fix' and any(x in reason for x in ('Lidarr queue is active','Cannot verify Lidarr queue','Request is currently importing','Read-only mode')):break
-            progress()
+                    for k in range(1,n):
+                        if items[checked+k].get('move') or items[checked+k].get('learn_genre'):n=k;break
+                batch=items[checked:checked+n]
+                results=list(pool.map(execute,batch)) if n>1 else [execute(batch[0])]
+                for p,e in zip(batch,results):
+                    checked+=1
+                    if e is None:done+=1;permission_streak=0;continue
+                    failed+=1;retry.append(p);permission_streak=permission_streak+1 if fileops.permission_error(e) else 0
+                    reason=str(getattr(e,'detail',e))[:250]
+                    if len(errors)<30:errors.append({'path':p.get('path',''),'error':reason})
+                    if action=='fix' and permission_streak>=3:stop_reason='Stopped after 3 consecutive filesystem permission errors. Remaining files were not attempted.'
+                    if action=='fix' and ('Insufficient space' in reason or any(x in reason for x in ('Lidarr queue is active','Cannot verify Lidarr queue','Request is currently importing','Read-only mode'))):stop_reason=reason
+                progress()
+                if stop_reason:break
     finally:
+        with m.v76.PAUSE_CONDITION:m.v76.PAUSED.discard(job['id'])
         progress(True)
         with m.db() as c:
-            # Completed file changes have their own durable repair record. Release large plan payload.
-            c.execute("UPDATE v72_plans SET state='done',body=? WHERE id=?",(json.dumps({'summary':data['summary'],'retry':retry+items[checked:] if action=='fix' and (not data['summary'].get('genre_rule') or rule_applied) else []}),ident))
+            c.execute("UPDATE v72_plans SET state='done',body=? WHERE id=?",(json.dumps({'summary':data['summary'],'retry':retry+items[checked:] if action=='fix' and (not has_rule or rule_applied) else []}),ident))
         if action=='fix' and (done or rule_applied):t.put('v7_runtime','quick-refresh',{'pending':True,'updated':m.now()})
-    return {'status':'cancelled' if t.SCAN_CANCEL.is_set() else 'partial' if done and (failed or checked<len(items)) else 'failed' if failed or checked<len(items) else 'complete','progress':{'done':checked,'total':len(items),'succeeded':done,'failed':failed},'errors':errors,'finished':m.now(),'genre_rule_applied':rule_applied,'message':stop_reason,'retry_available':action=='fix' and bool(retry or checked<len(items)) and (not data['summary'].get('genre_rule') or rule_applied)}
+    return {'status':'cancelled' if t.SCAN_CANCEL.is_set() else 'partial' if done and (failed or checked<len(items)) else 'failed' if failed or checked<len(items) else 'complete','progress':job['progress'],'errors':errors,'finished':m.now(),'genre_rule_applied':rule_applied,'message':stop_reason,'retry_available':action=='fix' and bool(retry or checked<len(items)) and (not has_rule or rule_applied)}
 
 def change_probe(root):
     """Stat-only inventory. No tags, artwork, duplicate detection or file writes."""
