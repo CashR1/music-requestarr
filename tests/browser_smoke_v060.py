@@ -31,20 +31,20 @@ try:
             nav=lambda name:page.locator('#nav').get_by_role('button',name=name,exact=True)
             nav('Music Stack').click();page.get_by_text('Wanted breakdown',exact=True).wait_for()
             assert page.evaluate('''() => {const mast=document.querySelector('.mast').getBoundingClientRect(); const nav=document.querySelector('#nav'); return getComputedStyle(nav).flexWrap==='nowrap' && nav.scrollWidth<=nav.clientWidth+1 && [...nav.querySelectorAll('.v6-navrow')].every(r=>{const box=r.getBoundingClientRect();return box.left>=mast.left && box.right<=mast.right && box.width>100;})}'''), 'sidebar overflow/wrapped columns'
-            if '--screenshots' in sys.argv:page.screenshot(path=str(ROOT.parent/'music-requestarr-v0.6.1-sidebar-preview.png'),full_page=False)
+            if '--screenshots' in sys.argv:page.screenshot(path=str(ROOT.parent/'v070-stack-test-preview.png'),full_page=False)
             nav('Wanted management').click();page.get_by_text('Artists with wanted releases',exact=True).wait_for();page.get_by_role('button',name='Set monitoring to None').click();page.get_by_role('button',name='Restore monitoring').wait_for()
             assert not artist['monitored']
             page.get_by_role('button',name='Restore monitoring').click();page.get_by_role('button',name='Set monitoring to None').wait_for()
             assert artist['monitored']
-            nav('Music Tagger / Singles').click();page.get_by_text('Missed singles',exact=True).wait_for()
-            nav('Issue center').click();page.get_by_text('File issues',exact=True).wait_for()
+            nav('Automatic Tagger').click();page.get_by_role('heading',name='Genre Manager').wait_for()
+            nav('Library Fixes').click();page.get_by_role('button',name='Missed singles · 0').wait_for()
             nav('Automation rules').click();page.get_by_role('button',name='Save automation rules').wait_for();page.get_by_label('Failed attempts before review').fill('8');page.get_by_role('button',name='Save automation rules').click();page.get_by_text('Rules saved',exact=True).wait_for()
             assert v.settings()['failure_limit']==8
             nav('System logs').click();page.get_by_role('heading',name='Lidarr history').wait_for()
             page.set_viewport_size({'width':390,'height':844});page.get_by_role('button',name='Menu').click();nav('Music Stack').click();page.get_by_text('Wanted breakdown',exact=True).wait_for()
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'mobile horizontal overflow'
             if '--screenshots' in sys.argv:
-                page.get_by_role('button',name='Menu').click();page.screenshot(path=str(ROOT.parent/'music-requestarr-v0.6.1-mobile-preview.png'),full_page=False)
+                page.get_by_role('button',name='Menu').click();page.screenshot(path=str(ROOT.parent/'v070-stack-mobile-test.png'),full_page=False)
             assert not errors,errors
             print('V0.6 browser smoke passed: navigation, monitoring to None and restore, singles, issue center, settings, logs, mobile layout.')
             b.close()

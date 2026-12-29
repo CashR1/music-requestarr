@@ -14,7 +14,7 @@ class V030(unittest.TestCase):
         self.setup_portal();self.post('/requests',{'mbid':MID});before=self.client.get('/api/requests').json();old=m.artwork(MID)
         with m.db() as c:c.execute('DROP TABLE community_preferences')
         m.init();self.assertEqual(before,self.client.get('/api/requests').json());self.assertEqual(old,m.artwork(MID));self.assertEqual(m.config()['lidarr_key'],'test-secret')
-        self.assertIn('app.js?v=0.6.1',self.client.get('/').text);self.assertEqual(self.client.get('/static/app.js?v=0.6.1').headers['cache-control'],'no-store');self.assertEqual(self.client.get('/healthz').json()['version'],'0.6.1')
+        self.assertIn('app.js?v=0.7.0',self.client.get('/').text);self.assertEqual(self.client.get('/static/app.js?v=0.7.0').headers['cache-control'],'no-store');self.assertEqual(self.client.get('/healthz').json()['version'],'0.7.0')
     def test_theme_login_logo(self):
         self.setup_portal();png=(m.BASE/'static/icon-192.png').read_bytes();logo='data:image/png;base64,'+base64.b64encode(png).decode()
         for theme in m.THEMES:
@@ -25,8 +25,8 @@ class V030(unittest.TestCase):
         self.assertEqual(self.post('/admin/appearance',{'custom_logo':logo+'aaaa'}).status_code,400)
         self.login('listener');self.assertEqual(self.post('/admin/appearance',{'login_title':'evil'}).status_code,403)
     def test_leaderboard_opt_in_and_badges(self):
-        self.setup_portal();self.login('listener');self.post('/requests',{'mbid':MID});self.assertEqual(self.client.get('/api/community/leaderboard').json()['participants'],[])
-        self.assertTrue(self.client.get('/api/profile/achievements').json()['badges'][0]['earned']);self.post('/profile/community',{'leaderboard':True});self.login('friend');r=self.client.get('/api/community/leaderboard').json();self.assertEqual(r['participants'],[{'name':'listener','requests':1}]);self.assertFalse(r['opted_in']);self.login('listener');self.post('/profile/community',{'leaderboard':False});self.assertFalse(self.client.get('/api/community/leaderboard').json()['participants'])
+        self.setup_portal();self.post('/profile/community',{'leaderboard':False});self.login('listener');self.post('/profile/community',{'leaderboard':False});self.post('/requests',{'mbid':MID});self.assertEqual(self.client.get('/api/community/leaderboard').json()['participants'],[])
+        self.assertTrue(self.client.get('/api/profile/achievements').json()['badges'][0]['earned']);self.post('/profile/community',{'leaderboard':True});self.login('friend');self.post('/profile/community',{'leaderboard':False});r=self.client.get('/api/community/leaderboard').json();self.assertEqual(r['participants'],[{'name':'listener','requests':1}]);self.assertFalse(r['opted_in']);self.login('listener');self.post('/profile/community',{'leaderboard':False});self.assertFalse(self.client.get('/api/community/leaderboard').json()['participants'])
     def test_random_calendar(self):
         self.setup_portal();self.assertIsNone(self.client.get('/api/discover/random').json()['artist']);self.post('/requests',{'mbid':MID});m.worker_step();m.worker_step();self.assertEqual(self.client.get('/api/discover/random').json()['artist']['mbid'],MID)
         future=str(dt.datetime.now(dt.timezone.utc).date()+dt.timedelta(days=2));a={'title':'Tomorrow','albumType':'Single','monitored':True,'releaseDate':future,'artist':{'artistName':'Artist','foreignArtistId':MID}}

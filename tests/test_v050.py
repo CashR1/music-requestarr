@@ -21,7 +21,7 @@ class V050(unittest.TestCase):
         self.assertEqual(len(self.client.get('/api/requests').json()),1)
         self.assertEqual(m.config()['lidarr_key'],'test-secret')
         with m.db() as c:self.assertEqual(c.execute('SELECT count(*) FROM v4_badges').fetchone()[0],1)
-        self.assertEqual(self.client.get('/healthz').json()['version'],'0.6.1')
+        self.assertEqual(self.client.get('/healthz').json()['version'],'0.7.0')
 
     def test_artist_enrichment_queue_and_attribution(self):
         self.setup_portal()
@@ -72,14 +72,14 @@ class V050(unittest.TestCase):
         self.post('/v5/saved',{'mbid':MID,'bookmark':False,'follow':False});self.assertFalse(self.client.get('/api/v5/recommendations').json()['artists'])
 
     def test_xp_competition_showcase_clubs(self):
-        self.setup_portal();self.login('listener');self.post('/requests',{'mbid':MID})
+        self.setup_portal();self.post('/v4/competition',{'enabled':False});self.post('/v5/preferences',{'showcase':False});self.login('listener');self.post('/v4/competition',{'enabled':False});self.post('/v5/preferences',{'showcase':False});self.post('/requests',{'mbid':MID})
         self.assertGreaterEqual(self.client.get('/api/v5/xp').json()['xp'],20)
         self.assertEqual(self.client.get('/api/v5/showcases').json()['profiles'],[])
         self.post('/v5/preferences',{'showcase':True,'share_taste':True})
         cid=self.post('/v5/clubs',{'name':'Emo club','description':'Music fans'}).json()['id']
         self.post('/v5/clubs/'+str(cid),{'action':'recommend','mbid':MID})
         self.post('/v4/competition',{'enabled':True})
-        self.login('friend')
+        self.login('friend');self.post('/v4/competition',{'enabled':False});self.post('/v5/preferences',{'showcase':False})
         self.assertEqual(self.client.get('/api/v5/showcases').json()['profiles'][0]['name'],'listener')
         self.assertEqual(self.post('/v5/clubs/'+str(cid),{'action':'delete'}).status_code,403)
         self.assertEqual(self.post('/v5/clubs/'+str(cid),{'action':'join'}).status_code,200)

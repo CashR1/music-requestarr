@@ -1,0 +1,698 @@
+"""V0.7 native library maintenance. All mutating operations require explicit opt-in."""
+import base64, contextlib, hashlib, io, json, logging, os, re, shutil, subprocess, threading, time, uuid
+from pathlib import Path
+from collections import Counter, defaultdict
+from fastapi import Request
+from fastapi.responses import FileResponse, Response
+import app as m
+import v6 as v
+import v5
+
+LOG=logging.getLogger('music-requestarr.tagger')
+SCHEMA="""
+CREATE TABLE IF NOT EXISTS v7_settings(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_files(path TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_issues(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_jobs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_repairs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_manual(path TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_runtime(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_art(mid TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_art_queue(mid TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS v7_notify(name TEXT PRIMARY KEY, body TEXT NOT NULL);
+"""
+GENRES=['Alternative','Alternative Rock','Ambient','Blues','Classic Rock','Classical','Comedy','Country','Dance','Electronic','Emo','Rap','Folk','Funk','Hard Rock','Heavy Metal','Hip-Hop','Holiday','Indie','Indie Rock','Jazz','Metal','New Wave','Other','Pop','Pop Punk','Progressive Rock','Punk','Punk Rock','R&B','Reggae','Rock','Soul','Soundtrack','Synthpop']
+MAPPING={'midwest emo':'Emo','emo revival':'Emo','indie pop':'Pop','bedroom pop':'Pop','grunge':'Alternative Rock','trap':'Hip-Hop','hip hop':'Hip-Hop','hiphop':'Hip-Hop','hip-hop/rap':'Hip-Hop','rhythm and blues':'R&B','rnb':'R&B','r&b/soul':'R&B','pop-punk':'Pop Punk','punk-rock':'Punk Rock','alt rock':'Alternative Rock','christmas':'Holiday','progressive metal':'Metal','singer-songwriter':'Folk','electronica':'Electronic','synth-pop':'Synthpop'}
+DEFAULT=dict(enabled=False,auto_apply=False,watch_changes=True,scheduled_scan=True,interval_minutes=60,
+ artist=True,albumartist=True,extra_fields=True,remove_mbid=True,genre=True,genre_from_artist=False,album_genre_consistency=True,title_cleanup=False,
+ singles=True,auto_singles=False,duplicates=True,corrupt=True,quality=True,missing_art=True,
+ protect_imports=True,nav_rescan=True,min_bitrate=192,settle_minutes=15,genres=GENRES,mappings=MAPPING,
+ artwork_local=True,artwork_deezer=True,artwork_fanart=True,artwork_caa=True)
+JOB_LOCK=threading.RLock()
+WORK_LOCK=threading.Lock()
+ART_LOCK=threading.Lock()
+TAG_KEYS=('artist','albumartist','title','album','genre','tracknumber','discnumber','date')
+REMOVE_KEYS={'musicbrainz_artistid','musicbrainz_albumartistid','musicbrainz_albumid','musicbrainz_releasegroupid','musicbrainz_trackid','musicbrainz_releasetrackid','musicbrainz_recordingid','musicbrainz_releaseid','musicbrainz_discid','musicbrainz_workid','musicbrainz_trmid'}
+EXTRA_KEYS={'artists','albumartists','artistsort','albumartistsort','artist_sort','album_artist_sort','album_artists','tsop','tso2','soar','soaa'}
+IMG_EXT={'.jpg','.jpeg','.png','.webp'}
+MAX_ISSUES=200000
+
+def obj(table,ident=1,default=None):
+    key='path' if table in ('v7_files','v7_manual') else 'mid' if table=='v7_art' else 'name' if table=='v7_notify' else 'id'
+    return v.obj(table,key,ident,default)
+def put(table,ident,body):
+    key='path' if table in ('v7_files','v7_manual') else 'mid' if table=='v7_art' else 'name' if table=='v7_notify' else 'id'
+    with m.db() as c:c.execute(f'INSERT INTO {table}({key},body) VALUES(?,?) ON CONFLICT({key}) DO UPDATE SET body=excluded.body',(ident,json.dumps(body,ensure_ascii=False)))
+def settings():return DEFAULT | (obj('v7_settings',default={}) or {})
+def state():return obj('v7_runtime','scan',{'status':'never','files':0,'changed':0,'issues':0})
+def init_defaults(c,name=None):
+    where=' WHERE name=?' if name is not None else ''
+    args=(name,) if name is not None else ()
+    c.execute('INSERT OR IGNORE INTO community_preferences(name,leaderboard) SELECT name,1 FROM users'+where,args)
+    c.execute('INSERT OR IGNORE INTO v4_competition(name,enabled) SELECT name,1 FROM users'+where,args)
+def validate_settings(body,base=None):
+    d=dict(base or settings())
+    for k,val in DEFAULT.items():
+        if isinstance(val,bool) and k in body:
+            if type(body[k]) is not bool:m.err(400,'Module switches must be true or false.')
+            d[k]=body[k]
+    for k,lo,hi in [('interval_minutes',5,1440),('min_bitrate',32,320),('settle_minutes',10,1440)]:
+        if k in body:
+            if type(body[k]) is not int or not lo<=body[k]<=hi:m.err(400,f'{k} must be between {lo} and {hi}.')
+            d[k]=body[k]
+    if 'genres' in body:
+        g=body['genres']
+        if not isinstance(g,list) or not 1<=len(g)<=100 or any(not isinstance(x,str) or not x.strip() or len(x)>60 for x in g):m.err(400,'Provide 1–100 unique genre names.')
+        d['genres']=list(dict.fromkeys(x.strip() for x in g))
+        if len({x.casefold() for x in d['genres']})!=len(d['genres']):m.err(400,'Genre names must be unique.')
+    allowed={x.casefold():x for x in d['genres']}
+    if 'mappings' in body:
+        if not isinstance(body['mappings'],dict) or len(body['mappings'])>1000:m.err(400,'Invalid genre map.')
+        out={}
+        for k,val in body['mappings'].items():
+            if not isinstance(k,str) or not k.strip() or len(k)>120 or not isinstance(val,str) or val.casefold() not in allowed:m.err(400,'Every mapping must point to an approved genre.')
+            out[k.strip().casefold()]=allowed[val.casefold()]
+        d['mappings']=out
+    else:d['mappings']={k:allowed[val.casefold()] for k,val in d['mappings'].items() if val.casefold() in allowed}
+    return d
+
+@m.app.get('/api/v7/settings')
+def get_settings(req:Request):
+    m.who(req,True)
+    return settings()|{'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'fanart_key_set':bool(os.getenv('FANART_API_KEY'))}
+@m.app.post('/api/v7/settings')
+def set_settings(body:dict,req:Request):
+    u=m.who(req,True)
+    if WORK_LOCK.locked():m.err(409,'Wait for the active maintenance job.')
+    d=validate_settings(body)
+    if d['auto_apply'] and not d['enabled']:m.err(400,'Enable the metadata engine before automatic repairs.')
+    if d['auto_apply'] and not v.write_enabled():m.err(409,'Enable the explicit music write environment option first.')
+    if d['auto_singles'] and not d['auto_apply']:m.err(400,'Automatic singles also require automatic repairs.')
+    put('v7_settings',1,d);v.audit(u['name'],'metadata engine settings','V0.7')
+    return d
+
+def safe_file(rel):
+    if not isinstance(rel,str) or len(rel)>2048:m.err(400,'Invalid path.')
+    p=v.safe_path(rel)
+    if not p.is_file() or p.suffix.lower() not in v.AUDIO:m.err(404,'Audio file no longer exists.')
+    if p.stat().st_nlink>1:m.err(409,'Hardlinked audio requires manual review.')
+    return p
+
+def folder_path(rel):
+    root=v.music_root()
+    if not root:m.err(409,'Mount your library first.')
+    if not rel:return root
+    if not isinstance(rel,str) or len(rel)>2048:m.err(400,'Invalid folder.')
+    parts=Path(rel)
+    if parts.is_absolute() or '..' in parts.parts:m.err(400,'Invalid folder.')
+    p=root
+    for part in parts.parts:
+        p=p/part
+        if p.is_symlink():m.err(409,'Symbolic links are not supported.')
+    if not p.is_dir() or not p.resolve().is_relative_to(root):m.err(404,'Folder unavailable.')
+    return p
+
+def signature(p):
+    stamp=v.stat_sig(p)
+    return [str(stamp[0]),str(stamp[1])]
+
+def safe_audio_info(p):
+    from mutagen import File
+    f=File(p,easy=True)
+    if f is None or not getattr(f,'info',None) or not getattr(f.info,'length',0)>0:raise ValueError('Audio header unreadable.')
+    t={k:[str(x)[:500] for x in f.get(k,[])][:20] for k in TAG_KEYS}
+    tags={k:(vals[0] if vals else '') for k,vals in t.items()}
+    raw=File(p); keys=[]
+    for key in (getattr(raw,'tags',None) or {}).keys():
+        val=str(key)
+        norm=val.casefold().replace(' ','_').replace('-','_')
+        if norm.startswith('txxx:'):norm=norm[5:]
+        if norm.startswith('----:com.apple.itunes:'):norm=norm.split(':',2)[2]
+        if norm.startswith('musicbrainz_') or norm in EXTRA_KEYS or norm=='ufid:http://musicbrainz.org':
+            keys.append(val)
+    suffix=p.suffix.lower()
+    lossless=suffix in ('.flac','.wav','.aiff','.aif','.ape','.wv') or type(f).__name__.lower()=='mp4' and 'alac' in str(getattr(f.info,'codec','')).lower()
+    bitrate=int(getattr(f.info,'bitrate',0) or 0)
+    if not bitrate and not lossless:bitrate=int(p.stat().st_size*8/f.info.length)
+    return {'tags':tags,'values':t,'extra':keys,'length':round(float(f.info.length),2),'bitrate':round(bitrate/1000),'sample_rate':int(getattr(f.info,'sample_rate',0) or 0),'format':suffix[1:].upper(),'lossless':lossless,'signature':signature(p),'size':p.stat().st_size}
+
+def current_info(p):
+    try:return safe_audio_info(p)
+    except Exception:return {'error':'Audio headers or tags could not be read. Full audio decode not verified.','signature':signature(p),'size':p.stat().st_size,'format':p.suffix[1:].upper(),'tags':{}}
+
+def canonical_genre(values,s):
+    allowed={g.casefold():g for g in s['genres']}
+    found=[]
+    for val in values:
+        val=val.strip().casefold()
+        candidate=allowed.get(val) or s['mappings'].get(val)
+        if not candidate:
+            parts=re.split(r'\s*[;,|/]\s*',val)
+            if len(parts)>1:
+                mapped=[allowed.get(x) or s['mappings'].get(x) for x in parts]
+                if all(mapped) and len(set(mapped))==1:candidate=mapped[0]
+        if candidate:found.append(candidate)
+        else:return None
+    return found[0] if found and len(set(found))==1 else None
+
+def singleton(p):
+    if len(p.relative_to(v.music_root()).parts)!=3 or p.parent.name.casefold()=='singles':return False
+    try:return len([x for x in p.parent.iterdir() if x.is_file() and x.suffix.lower() in v.AUDIO and not x.is_symlink()])==1 and not any(x.is_dir() for x in p.parent.iterdir())
+    except OSError:return False
+
+def issue(kind,rel,info,detail,**kw):
+    return v.issue(kind,rel,detail,tags=info.get('tags',{}),signature=info.get('signature'),repairable=Path(rel).suffix.lower() in v.REPAIRABLE and not info.get('error'),**kw)
+
+def artist_genres():
+    # Only cached exact Lidarr artist identities; never search by ambiguous names.
+    result={}
+    try:
+        for a in m.dicts(m.catalog()):
+            name=str(a.get('artistName','')).casefold();mid=m.valid_mid(a.get('foreignArtistId'))
+            if not mid or not name:continue
+            if name in result:result[name]=None;continue
+            d,_=v5.cached(mid);result[name]=[str(g) for g in d.get('genres',[]) if isinstance(g,str)]
+    except Exception:pass
+    return result
+
+def plan_for(rel,info,s,consensus=None,artist_hints=None,manual_locks=None):
+    if info.get('error') or Path(rel).suffix.lower() not in v.REPAIRABLE:return {},[]
+    t=info['tags'];values=info['values'];artist=Path(rel).parts[0];changes={}
+    for key in ('artist','albumartist'):
+        if s[key] and values[key]!=[artist]:changes[key]=artist
+    if s['title_cleanup'] and t['title'] and t['title']!=t['title'].strip():changes['title']=t['title'].strip()
+    locked=(manual_locks.get(rel,{}) if manual_locks is not None else obj('v7_manual',rel,{}) or {})
+    if s['genre'] and 'genre' not in locked:
+        mapped=canonical_genre(values['genre'],s)
+        if not mapped and not values['genre'] and consensus:mapped=consensus
+        if not mapped and not values['genre'] and s['genre_from_artist'] and artist_hints:mapped=canonical_genre(artist_hints.get(artist.casefold()) or [],s)
+        if mapped and values['genre']!=[mapped]:changes['genre']=mapped
+    remove=[]
+    for key in info['extra']:
+        norm=key.casefold().replace(' ','_').replace('-','_').removeprefix('txxx:')
+        if norm.startswith('----:com.apple.itunes:'):norm=norm.split(':',2)[2]
+        if (s['remove_mbid'] and (norm.startswith('musicbrainz_') or norm=='ufid:http://musicbrainz.org')) or (s['extra_fields'] and norm in EXTRA_KEYS):remove.append(key)
+    return changes,remove
+
+def job_enqueue(kind,actor,body=None):
+    ident=uuid.uuid4().hex;d={'id':ident,'kind':kind,'actor':actor,'status':'queued','created':m.now(),'body':body or {}}
+    with JOB_LOCK,m.db() as c:
+        if c.execute("SELECT COUNT(*) FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running')").fetchone()[0]>=200:m.err(409,'Maintenance queue is full.')
+        if kind=='scan' and c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.kind')='scan' AND json_extract(body,'$.status') IN ('queued','running')").fetchone():m.err(409,'A scan is already queued or running.')
+        c.execute('INSERT INTO v7_jobs VALUES(?,?)',(ident,json.dumps(d)))
+    return d
+
+def scan_library(full=False,apply=False,only=None):
+    root=v.music_root()
+    if not root:m.err(409,'Mount your music library at /music.')
+    s=settings();start=m.now();stats={'status':'running','files':0,'changed':0,'issues':0,'started':start,'current':'','skipped':0,'repaired':0}
+    put('v7_runtime','scan',stats)
+    with m.db() as c:
+        old={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_files')}
+        manual_locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
+    found={};errors=[];folders=defaultdict(list)
+    try:
+        for directory,dirs,files in os.walk(root,followlinks=False,onerror=lambda e:errors.append(str(e))):
+            dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(directory)/d).is_symlink()]
+            folder=Path(directory)
+            if folder==root:continue
+            for filename in files:
+                p=folder/filename
+                if filename.startswith('.') or p.suffix.lower() not in v.AUDIO or p.is_symlink():continue
+                rel=p.relative_to(root).as_posix()
+                if len(Path(rel).parts)<2:continue
+                try:
+                    stamp=signature(p);info=old.get(rel)
+                    if full or not info or info.get('signature')!=stamp:
+                        info=current_info(p);stats['changed']+=1
+                    found[rel]=info;folders[p.parent.as_posix()].append(rel);stats['files']+=1
+                except OSError:stats['skipped']+=1;continue
+                if stats['files']%100==0:
+                    stats.update(current=rel,elapsed=m.now()-start);put('v7_runtime','scan',stats)
+        if errors or stats['skipped']:raise OSError('Library contains unreadable directories or unstable files; previous index retained.')
+        hints=artist_genres() if s['genre_from_artist'] else {}
+        issues=[];dups=defaultdict(list);planned=[]
+        for folder,rels in folders.items():
+            genres=[canonical_genre(found[r].get('values',{}).get('genre',[]),s) for r in rels]
+            known={g for g in genres if g}
+            consensus=next(iter(known)) if len(known)==1 else None
+            majority=Counter(g for g in genres if g).most_common(1)
+            preferred=majority[0][0] if len(rels)>=3 and majority and majority[0][1]>=2 and majority[0][1]/len(rels)>=2/3 else None
+            album_cover=any(p.suffix.lower() in IMG_EXT and p.is_file() and not p.is_symlink() for p in Path(folder).iterdir()) if s['missing_art'] else False
+            for rel in rels:
+                p=root/rel;info=found[rel];t=info['tags']
+                if info.get('error'):
+                    if s['corrupt']:issues.append(issue('corrupted audio',rel,info,info['error']))
+                    continue
+                edits,remove=plan_for(rel,info,s,consensus,hints,manual_locks)
+                is_single=s['singles'] and (singleton(p) or p.parent.name.casefold()=='singles' and t['album'].casefold()!='singles')
+                if is_single:
+                    issues.append(issue('missed singles',rel,info,'One audio file in its release folder or inconsistent Singles tag. Confirm before moving.',suggested={'album':'Singles','artist':Path(rel).parts[0],'albumartist':Path(rel).parts[0]}))
+                genre_mismatch=bool(s['album_genre_consistency'] and preferred and t['genre'] and t['genre']!=preferred and not manual_locks.get(rel,{}).get('genre') and p.parent.name.casefold()!='singles')
+                if s['genre'] and (not t['genre'] or t['genre'] not in s['genres'] or len(info['values']['genre'])>1 or genre_mismatch):
+                    issues.append(issue('incorrect genres',rel,info,'Genre missing, inconsistent, or outside approved list.',suggested={'genre':edits['genre']} if 'genre' in edits else {'genre':preferred} if genre_mismatch else {}))
+                if any(k!='genre' for k in edits) or remove or not t['title'] or not t['album']:
+                    issues.append(issue('metadata',rel,info,'Artist, metadata fields or missing title/album require review.',suggested={k:val for k,val in edits.items() if k!='genre'},remove=remove))
+                if s['quality'] and not info['lossless'] and 0<info['bitrate']<s['min_bitrate']:
+                    issues.append(issue('low quality',rel,info,f"{info['bitrate']} kbps below your {s['min_bitrate']} kbps threshold.",quality={k:info[k] for k in ('bitrate','sample_rate','format','size')}))
+                if s['missing_art'] and not album_cover:
+                    if 'embedded_art' not in info:
+                        try:info['embedded_art']=v.has_art(p)
+                        except Exception:info['embedded_art']=False
+                    if not info['embedded_art']:issues.append(issue('missing artwork',rel,info,'No local cover or embedded artwork detected.'))
+                if s['duplicates'] and t['title']:
+                    dups[(Path(rel).parts[0].casefold(),t['title'].casefold(),round(info['length']))].append(rel)
+                if apply and (edits or remove or is_single and s['auto_singles']) and (not only or only in ('all','genre','metadata','singles')):
+                    if only=='genre':edits={k:x for k,x in edits.items() if k=='genre'};remove=[]
+                    elif only=='metadata':edits={k:x for k,x in edits.items() if k!='genre'}
+                    elif only=='singles':edits={};remove=[]
+                    fix_single=bool(is_single and s['auto_singles'] and only not in ('genre','metadata'))
+                    move=bool(fix_single and p.parent.name.casefold()!='singles')
+                    if fix_single:edits.update(album='Singles',artist=Path(rel).parts[0],albumartist=Path(rel).parts[0])
+                    if edits or remove or move:planned.append({'path':rel,'signature':info['signature'],'changes':edits,'remove':remove,'move':move})
+        for matches in dups.values():
+            if len(matches)>1:
+                matches=sorted(matches,key=lambda r:(not found[r]['lossless'], -found[r]['bitrate'],r))
+                for rel in matches[1:]:
+                    issues.append(issue('duplicates',rel,found[rel],'Same artist, title and approximate duration. Verify this is not another version.',matches=matches[:20],comparison=[{'path':x,'bitrate':found[x]['bitrate'],'format':found[x]['format'],'size':found[x]['size'],'length':found[x]['length'],'lossless':found[x]['lossless']} for x in matches[:20]]))
+        if len(issues)>MAX_ISSUES:raise ValueError('Issue limit reached.')
+        with m.db() as c:
+            c.execute('DELETE FROM v7_files');c.executemany('INSERT INTO v7_files VALUES(?,?)',[(k,json.dumps(x)) for k,x in found.items()])
+            c.execute('DELETE FROM v7_issues');c.executemany('INSERT INTO v7_issues VALUES(?,?)',[(x['id'],json.dumps(x)) for x in issues])
+        stats.update(status='complete',issues=len(issues),counts=dict(Counter(x['kind'] for x in issues)),finished=m.now(),current='',elapsed=m.now()-start)
+        if apply and s['enabled'] and s['auto_apply'] and v.write_enabled():
+            # Bounded batches; re-check safety for every file. Never auto-quarantine.
+            for plan in planned[:250]:
+                try:
+                    repair(plan,'automatic tagger',manual=False);stats['repaired']+=1
+                except Exception as e:stats['deferred']=stats.get('deferred',0)+1;stats['last_deferred']=getattr(e,'detail','File could not be safely edited.')
+                if stats['repaired']%10==0:put('v7_runtime','scan',stats)
+            stats['remaining_plans']=max(0,len(planned)-250)
+            if stats['repaired']:
+                # Refresh all remaining issues (quality etc.) instead of hiding them after a tag-only repair.
+                try:
+                    refreshed=scan_library(full=False,apply=False)
+                    stats['counts']=refreshed.get('counts',{})
+                    stats['issues']=refreshed.get('issues',0)
+                except Exception:stats['refresh_warning']='Repair completed; re-scan to refresh issue list.'
+            else:stats['issues']=count_issues()
+        return stats
+    except Exception as e:
+        stats.update(status='failed',message=str(getattr(e,'detail',e))[:250],finished=m.now());raise
+    finally:put('v7_runtime','scan',stats)
+
+def count_issues():
+    with m.db() as c:return c.execute('SELECT COUNT(*) FROM v7_issues').fetchone()[0]
+
+def guard(p):
+    if not v.write_enabled():m.err(409,'Read-only mode. Use /music:rw and MUSIC_LIBRARY_WRITE_ENABLED=true only after backing up.')
+    s=settings()
+    if time.time()-p.stat().st_mtime<s['settle_minutes']*60:m.err(409,'File has not settled after import.')
+    if s['protect_imports']:
+        try:q=m.lid(m.config(),'queue',params={'page':1,'pageSize':1})
+        except Exception:m.err(409,'Cannot verify Lidarr queue.')
+        if not isinstance(q,dict) or q.get('totalRecords')!=0:m.err(409,'Lidarr queue is active or unavailable.')
+        with m.db() as c:
+            if c.execute("SELECT 1 FROM jobs WHERE state IN ('queued','submitting','refreshing')").fetchone():m.err(409,'Request is currently importing.')
+
+def validate_changes(changes):
+    if not isinstance(changes,dict) or len(changes)>len(TAG_KEYS):m.err(400,'Invalid tag changes.')
+    s=settings()
+    for key,val in changes.items():
+        if key not in TAG_KEYS or not isinstance(val,str) or not val.strip() or len(val)>300 or any(ord(c)<32 for c in val):m.err(400,'Invalid tag value.')
+        if key=='genre' and val not in s['genres']:m.err(400,'Choose an approved genre.')
+    return changes
+
+def inspect_plan(body):
+    p=safe_file(body.get('path'));info=current_info(p)
+    if info.get('error') or p.suffix.lower() not in v.REPAIRABLE:m.err(409,'File format or headers do not support safe metadata edits.')
+    signature=body.get('signature')
+    if signature is not None and signature!=info['signature']:m.err(409,'File changed since review. Reload.')
+    changes=validate_changes(body.get('changes',{}))
+    remove=body.get('remove',[])
+    if not isinstance(remove,list) or len(remove)>80 or not all(x in info['extra'] for x in remove):m.err(400,'Only detected extra fields may be removed.')
+    move=body.get('move') is True
+    dest=p
+    if move:
+        if not singleton(p):m.err(409,'Folder does not contain exactly one audio file.')
+        artist=p.relative_to(v.music_root()).parts[0]
+        changes=changes|{'album':'Singles','artist':artist,'albumartist':artist}
+        dest=v.safe_path(str(Path(artist)/'Singles'/p.name))
+        if dest.exists():m.err(409,'Destination exists. Review duplicate first.')
+    if not changes and not remove and not move:m.err(400,'No changes selected.')
+    return {'path':str(p.relative_to(v.music_root())),'signature':info['signature'],'current':info['tags'],'changes':changes,'remove':remove,'move':move,'destination':str(dest.relative_to(v.music_root()))}
+
+def digest_file(path):
+    with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+
+def mark_changed(rel,dest=None):
+    with m.db() as c:
+        for x in set([rel,dest or rel]):
+            c.execute('DELETE FROM v7_files WHERE path=?',(x,));c.execute("DELETE FROM v7_issues WHERE json_extract(body,'$.path')=?",(x,))
+
+def repair(body,actor,manual=True):
+    from mutagen import File
+    plan=inspect_plan(body)
+    if body.get('signature')!=plan['signature']:m.err(409,'Preview the current file first.')
+    p=safe_file(plan['path']);guard(p);dest=v.safe_path(plan['destination']);rid=uuid.uuid4().hex
+    folder=m.DATA/'v7-repair-backups';folder.mkdir(mode=0o700,exist_ok=True)
+    backup=folder/(rid+p.suffix);tmp=p.parent/('.mr7-'+rid+p.suffix)
+    if shutil.disk_usage(folder).free<p.stat().st_size*2 or shutil.disk_usage(p.parent).free<p.stat().st_size*2:m.err(409,'Insufficient space for backup and copy.')
+    record=plan|{'id':rid,'backup':backup.name,'actor':actor,'ts':m.now(),'status':'prepared','old_manual':obj('v7_manual',plan['path'],{})}
+    try:
+        shutil.copy2(p,backup);shutil.copy2(p,tmp)
+        record['backup_sha256']=digest_file(backup)
+        if digest_file(tmp)!=record['backup_sha256'] or signature(p)!=plan['signature']:raise ValueError('Backup integrity or source verification failed.')
+        put('v7_repairs',rid,record)
+        raw=File(tmp)
+        for key in plan['remove']:
+            if key in raw:del raw[key]
+        if plan['remove']:raw.save()
+        easy=File(tmp,easy=True)
+        if easy.tags is None:easy.add_tags()
+        for key,val in plan['changes'].items():easy[key]=[val]
+        easy.save()
+        verified=safe_audio_info(tmp)
+        if any(verified['tags'].get(k)!=val for k,val in plan['changes'].items()) or any(k in verified['extra'] for k in plan['remove']):raise ValueError('Tag verification failed.')
+        if signature(p)!=plan['signature']:raise ValueError('Original changed during repair.')
+        guard(p)
+        if dest==p:os.replace(tmp,p)
+        else:
+            dest.parent.mkdir(exist_ok=True)
+            if dest.parent.is_symlink():raise ValueError('Unsafe destination')
+            os.link(tmp,dest)
+            try:p.unlink()
+            except OSError:dest.unlink();raise
+            tmp.unlink(missing_ok=True)
+        record.update(status='complete',after=signature(dest));put('v7_repairs',rid,record)
+        lock=dict(record['old_manual'] or {})
+        if manual and 'genre' in plan['changes']:lock['genre']=plan['changes']['genre']
+        if lock:put('v7_manual',plan['destination'],lock)
+        if dest!=p:
+            with m.db() as c:c.execute('DELETE FROM v7_manual WHERE path=?',(plan['path'],))
+        mark_changed(plan['path'],plan['destination']);v.audit(actor,'metadata repaired',plan['path'])
+        put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()})
+        return record
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        if backup.exists():
+            record.update(status='review',error=str(getattr(e,'detail',e))[:250]);put('v7_repairs',rid,record)
+        raise
+
+def quarantine(body,actor):
+    p=safe_file(body.get('path'));peer=safe_file(body.get('keep'))
+    if p==peer:m.err(400,'Choose a different file to keep.')
+    info=current_info(p);other=current_info(peer)
+    if info['signature']!=body.get('signature') or other['signature']!=body.get('keep_signature'):m.err(409,'Duplicate candidate changed.')
+    if info.get('error') or other.get('error') or Path(body['path']).parts[0]!=Path(body['keep']).parts[0] or info['tags']['title'].casefold()!=other['tags']['title'].casefold() or abs(info['length']-other['length'])>2:m.err(409,'Files are not matching duplicate candidates.')
+    guard(p);guard(peer)
+    rid=uuid.uuid4().hex;folder=m.DATA/'v7-repair-backups';folder.mkdir(mode=0o700,exist_ok=True);backup=folder/(rid+p.suffix)
+    record={'id':rid,'path':body['path'],'destination':None,'backup':backup.name,'actor':actor,'status':'prepared','ts':m.now(),'keep':body['keep'],'old_manual':obj('v7_manual',body['path'],{})}
+    if shutil.disk_usage(folder).free<p.stat().st_size*2:m.err(409,'Not enough backup space.')
+    shutil.copy2(p,backup);record['backup_sha256']=digest_file(backup)
+    if digest_file(p)!=record['backup_sha256']:m.err(409,'Backup verification failed; source retained.')
+    put('v7_repairs',rid,record)
+    if signature(p)!=info['signature'] or signature(peer)!=other['signature']:m.err(409,'File changed during backup. No file removed.')
+    guard(p);p.unlink();record['status']='quarantined';put('v7_repairs',rid,record);mark_changed(body['path']);v.audit(actor,'duplicate quarantined',body['path']);put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()});return record
+
+def undo_repair(ident,actor):
+    record=obj('v7_repairs',ident)
+    if not record or record['status'] not in ('complete','quarantined'):m.err(409,'Repair is not eligible for undo.')
+    if not v.write_enabled():m.err(409,'Read-only mode.')
+    original=v.safe_path(record['path']);dest=v.safe_path(record['destination']) if record.get('destination') else None
+    if dest is not None:
+        if not dest.is_file() or signature(dest)!=record['after']:m.err(409,'Repaired file changed. Restore original manually from backup.')
+        # Undo immediately is safe despite settle delay; still require queue idle.
+    if original!=dest and original.exists():m.err(409,'Original path occupied.')
+    if settings()['protect_imports']:
+        try:q=m.lid(m.config(),'queue',params={'page':1,'pageSize':1})
+        except Exception:m.err(409,'Cannot verify import queue.')
+        if not isinstance(q,dict) or q.get('totalRecords')!=0:m.err(409,'Active import. Wait before undo.')
+    folder=m.DATA/'v7-repair-backups';backup=folder/record['backup']
+    if not backup.is_file() or backup.is_symlink():m.err(409,'Backup missing.')
+    if record.get('backup_sha256') and digest_file(backup)!=record['backup_sha256']:m.err(409,'Backup integrity check failed.')
+    original.parent.mkdir(parents=True,exist_ok=True)
+    tmp=original.parent/('.mr7-undo-'+ident+original.suffix)
+    try:
+        shutil.copy2(backup,tmp)
+        if dest==original:os.replace(tmp,original)
+        else:
+            os.link(tmp,original)
+            if dest:
+                try:dest.unlink()
+                except OSError:original.unlink();raise
+            tmp.unlink()
+    finally:tmp.unlink(missing_ok=True)
+    with m.db() as c:
+        for rel in (record['path'],record.get('destination')):
+            if rel:c.execute('DELETE FROM v7_manual WHERE path=?',(rel,))
+    if record.get('old_manual'):put('v7_manual',record['path'],record['old_manual'])
+    record['status']='undone';put('v7_repairs',ident,record);mark_changed(record['path'],record.get('destination'));v.audit(actor,'repair undone',record['path']);put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()});return record
+
+def rescan(req=None):
+    if req:
+        m.who(req,True);data=m.nav_user_call(req,'startScan')
+    else:
+        cfg=m.config()
+        with m.db() as c:valid={r[0] for r in c.execute('SELECT s.digest FROM sessions s JOIN users u ON u.name=s.name WHERE u.admin=1 AND u.enabled=1 AND s.expires>?',(m.now(),))}
+        with m.NAV_LOCK:entry=next((e for tok,e in m.NAV_SESSIONS.items() if tok in valid and e[0]>m.now() and e[1]==cfg['navidrome_url']),None)
+        if not entry:return False
+        data=m.call(entry[1],'/rest/startScan.view','POST',form=entry[2]).get('subsonic-response',{})
+        if data.get('status')!='ok':return False
+    put('v7_runtime','rescan_pending',{'pending':False,'updated':m.now()});return True
+
+def process_job():
+    if not WORK_LOCK.acquire(False):return False
+    if not v.SCAN_LOCK.acquire(False):WORK_LOCK.release();return False
+    try:
+        with JOB_LOCK,m.db() as c:
+            row=c.execute("SELECT id,body FROM v7_jobs WHERE json_extract(body,'$.status')='queued' ORDER BY json_extract(body,'$.created'),rowid LIMIT 1").fetchone()
+            if not row:return False
+            ident=row[0];job=json.loads(row[1]);job.update(status='running',started=m.now());c.execute('UPDATE v7_jobs SET body=? WHERE id=?',(json.dumps(job),ident))
+        body=job['body'];errors=[];results=[]
+        try:
+            with v.LOCK:
+                if job['kind']=='scan':results=[scan_library(full=body.get('full',False),apply=body.get('apply',False),only=body.get('only'))]
+                elif job['kind']=='repair':
+                    for item in body['items']:
+                        try:results.append(repair(item,job['actor']))
+                        except Exception as e:errors.append({'path':item.get('path'),'error':str(getattr(e,'detail',e))[:250]})
+                elif job['kind']=='quarantine':results=[quarantine(body,job['actor'])]
+                elif job['kind']=='undo':results=[undo_repair(body['id'],job['actor'])]
+                else:raise ValueError('Unknown maintenance job.')
+            if results and job['kind'] in ('repair','quarantine','undo'):
+                try:scan_library(full=False,apply=False)
+                except Exception:job['refresh_warning']='Changes completed; scan again to refresh issues.'
+            job.update(status='partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
+        except Exception as e:job.update(status='failed',errors=[{'error':str(getattr(e,'detail',e))[:300]}],finished=m.now())
+        put('v7_jobs',ident,job)
+        if settings()['nav_rescan'] and (obj('v7_runtime','rescan_pending',{}) or {}).get('pending'):
+            try:rescan()
+            except Exception:pass
+        return True
+    finally:v.SCAN_LOCK.release();WORK_LOCK.release()
+
+def maintenance(stop):
+    with m.db() as c:
+        for r in c.execute("SELECT id,body FROM v7_jobs WHERE json_extract(body,'$.status')='running'").fetchall():
+            d=json.loads(r[1]);d.update(status='interrupted',finished=m.now(),errors=[{'error':'Application restarted. Review any prepared repair before retrying.'}]);c.execute('UPDATE v7_jobs SET body=? WHERE id=?',(json.dumps(d),r[0]))
+    if stop.wait(8):return
+    while not stop.is_set():
+        try:
+            s=settings();last=(state().get('finished') or 0)
+            if m.config() and v.music_root() and s['enabled'] and (s['watch_changes'] or s['scheduled_scan']):
+                interval=min(s['interval_minutes'],5) if s['watch_changes'] else s['interval_minutes']
+                if m.now()-last>=interval*60:
+                    try:job_enqueue('scan','automatic tagger',{'full':False,'apply':s['auto_apply']})
+                    except m.HTTPException:pass
+            process_job()
+        except Exception:LOG.exception('Metadata engine maintenance failed')
+        stop.wait(2)
+
+@m.app.get('/api/v7/status')
+def status(req:Request):
+    m.who(req,True)
+    s=settings()
+    with m.db() as c:
+        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues GROUP BY 1"))
+        num=c.execute('SELECT COUNT(*) FROM v7_files').fetchone()[0]
+    return state()|{'counts':counts,'issues':sum(counts.values()),'indexed':num,'mounted':bool(v.music_root()),'write_enabled':v.write_enabled(),'enabled':s['enabled'],'auto_apply':s['auto_apply'],'rescan_pending':(obj('v7_runtime','rescan_pending',{}) or {}).get('pending',False)}
+
+@m.app.post('/api/v7/scan')
+def start_scan(body:dict,req:Request):
+    u=m.who(req,True)
+    if not v.music_root():m.err(409,'Mount the music dataset at /music.')
+    apply=body.get('apply') is True
+    if apply and (not settings()['enabled'] or not settings()['auto_apply'] or not v.write_enabled()):m.err(409,'Enable automatic repairs and write access first.')
+    only=body.get('only','all')
+    if only not in ('all','genre','metadata','singles'):m.err(400,'Unknown task.')
+    return job_enqueue('scan',u['name'],{'full':body.get('full') is True,'apply':apply,'only':only})
+
+@m.app.get('/api/v7/issues')
+def issues(req:Request,kind:str='',q:str='',offset:int=0):
+    m.who(req,True);offset=max(0,offset)
+    clause="WHERE (?='' OR json_extract(body,'$.kind')=?) AND (?='' OR instr(lower(json_extract(body,'$.path')),?)>0)"
+    args=(kind,kind,q[:200].casefold(),q[:200].casefold())
+    with m.db() as c:
+        counts=dict(c.execute("SELECT json_extract(body,'$.kind'),COUNT(*) FROM v7_issues GROUP BY 1"));total=c.execute('SELECT COUNT(*) FROM v7_issues '+clause,args).fetchone()[0]
+        rows=[json.loads(r[0]) for r in c.execute('SELECT body FROM v7_issues '+clause+" ORDER BY json_extract(body,'$.path') LIMIT 30 OFFSET ?",(*args,offset))]
+    return {'counts':counts,'rows':rows,'total':total,'offset':offset}
+
+@m.app.get('/api/v7/file')
+def file_info(req:Request,path:str):
+    m.who(req,True);p=safe_file(path)
+    return current_info(p)|{'path':path,'single_candidate':singleton(p),'manual':obj('v7_manual',path,{}) or {},'repairable':p.suffix.lower() in v.REPAIRABLE}
+
+@m.app.get('/api/v7/files')
+def browse(req:Request,path:str='',offset:int=0,q:str=''):
+    m.who(req,True);folder=folder_path(path);root=v.music_root();offset=max(0,offset)
+    rows=[]
+    for p in folder.iterdir():
+        if p.name.startswith('.') or p.is_symlink() or q.casefold() not in p.name.casefold():continue
+        if p.is_dir():rows.append({'name':p.name,'path':p.relative_to(root).as_posix(),'type':'folder'})
+        elif p.is_file() and p.suffix.lower() in v.AUDIO:rows.append({'name':p.name,'path':p.relative_to(root).as_posix(),'type':'audio','size':p.stat().st_size})
+    rows.sort(key=lambda x:(x['type']!='folder',x['name'].casefold()))
+    return {'path':path,'parent':str(Path(path).parent) if path and str(Path(path).parent)!='.' else '', 'rows':rows[offset:offset+100],'total':len(rows),'offset':offset}
+
+@m.app.post('/api/v7/preview')
+def preview(body:dict,req:Request):
+    m.who(req,True);return inspect_plan(body)
+
+@m.app.post('/api/v7/repair')
+def repair_route(body:dict,req:Request):
+    u=m.who(req,True)
+    if body.get('confirm') is not True:m.err(400,'Review and confirm the changes.')
+    if not v.write_enabled():m.err(409,'Music library writes are disabled.')
+    items=body.get('items')
+    if not isinstance(items,list) or not 1<=len(items)<=30 or any(not isinstance(x,dict) for x in items):m.err(400,'Choose up to 30 reviewed files.')
+    plans=[inspect_plan(x) for x in items]
+    if any(item.get('signature')!=p['signature'] for item,p in zip(items,plans)):m.err(409,'Preview every file before submitting.')
+    if len({p['path'] for p in plans})!=len(plans):m.err(400,'Duplicate selection.')
+    return job_enqueue('repair',u['name'],{'items':plans})
+
+@m.app.post('/api/v7/quarantine')
+def quarantine_route(body:dict,req:Request):
+    u=m.who(req,True)
+    if body.get('confirm') is not True:m.err(400,'Confirm which file to keep. Other file is backed up, not permanently deleted.')
+    if not v.write_enabled():m.err(409,'Music library writes are disabled.')
+    if not isinstance(body.get('path'),str) or not isinstance(body.get('keep'),str):m.err(400,'Select both files.')
+    return job_enqueue('quarantine',u['name'],{k:body.get(k) for k in ('path','keep','signature','keep_signature')})
+
+@m.app.get('/api/v7/repairs')
+def repairs(req:Request):
+    m.who(req,True)
+    with m.db() as c:return [json.loads(r[0]) for r in c.execute("SELECT body FROM v7_repairs ORDER BY json_extract(body,'$.ts') DESC LIMIT 100")]
+
+@m.app.post('/api/v7/undo')
+def undo(body:dict,req:Request):
+    u=m.who(req,True)
+    if body.get('confirm') is not True or not isinstance(body.get('id'),str):m.err(400,'Confirm undo.')
+    if not v.write_enabled():m.err(409,'Music library writes are disabled.')
+    return job_enqueue('undo',u['name'],{'id':body['id']})
+
+@m.app.get('/api/v7/jobs')
+def jobs(req:Request):
+    m.who(req,True)
+    with m.db() as c:return [json.loads(r[0]) for r in c.execute("SELECT body FROM v7_jobs ORDER BY json_extract(body,'$.created') DESC,rowid DESC LIMIT 100")]
+
+@m.app.post('/api/v7/jobs/cancel')
+def cancel(body:dict,req:Request):
+    u=m.who(req,True)
+    with JOB_LOCK:
+        d=obj('v7_jobs',str(body.get('id','')))
+        if not d or d['status']!='queued':m.err(409,'Only queued jobs can be cancelled.')
+        d.update(status='cancelled',finished=m.now());put('v7_jobs',d['id'],d)
+    v.audit(u['name'],'maintenance job cancelled',d['id']);return d
+
+@m.app.post('/api/v7/rescan')
+def rescan_route(req:Request):
+    m.who(req,True);return {'requested':rescan(req)}
+
+@m.app.post('/api/v7/manual/unlock')
+def unlock(body:dict,req:Request):
+    u=m.who(req,True);p=safe_file(body.get('path'))
+    with m.db() as c:c.execute('DELETE FROM v7_manual WHERE path=?',(body['path'],))
+    v.audit(u['name'],'manual genre lock removed',body['path']);return {'saved':True}
+
+@m.app.get('/api/v7/config-export')
+def export(req:Request):
+    m.who(req,True)
+    return Response(json.dumps({'version':m.VERSION,'metadata_engine':settings(),'automation':v.settings()},indent=2),media_type='application/json',headers={'Content-Disposition':'attachment; filename="requestarr-settings.json"','Cache-Control':'no-store'})
+
+@m.app.post('/api/v7/config-import')
+def import_settings(body:dict,req:Request):
+    u=m.who(req,True)
+    if body.get('confirm') is not True or not isinstance(body.get('metadata_engine'),dict):m.err(400,'Confirm a valid exported configuration.')
+    if WORK_LOCK.locked():m.err(409,'Wait for maintenance to finish.')
+    d=validate_settings(body['metadata_engine'])
+    # Do not re-enable destructive automation silently on restore.
+    d.update(enabled=False,auto_apply=False,auto_singles=False,protect_imports=True)
+    automation=body.get('automation')
+    if isinstance(automation,dict):v.save_settings(automation|{'auto_pause_albums':False,'daily_scan':False,'auto_retry_paused':False,'protect_imports':True},req)
+    put('v7_settings',1,d);v.audit(u['name'],'metadata settings imported','Automation remains disabled')
+    return d
+
+def notify_prefs(name):return {'requests':True,'releases':True,'community':True}|(obj('v7_notify',name,{}) or {})
+@m.app.get('/api/v7/notification-preferences')
+def notification_preferences(req:Request):return notify_prefs(m.who(req)['name'])
+@m.app.post('/api/v7/notification-preferences')
+def save_notification_preferences(body:dict,req:Request):
+    name=m.who(req)['name'];d=notify_prefs(name)
+    for k in d:
+        if k in body:d[k]=body[k] is True
+    put('v7_notify',name,d);return d
+
+@m.app.get('/api/v7/search')
+def advanced_search(req:Request,q:str='',mode:str='artist'):
+    u=m.who(req);q=q.strip()
+    if not 2<=len(q)<=100 or mode not in ('artist','album','track'):m.err(400,'Enter 2–100 characters and select a search type.')
+    if mode=='artist':
+        rows=m.search(req,q)
+        if not any(q.casefold() in str(x.get('name','')).casefold() for x in rows) and not m.valid_mid(q) and not q.startswith('https://'):
+            try:
+                extra=m.public_metadata('mb','/ws/2/artist',{'query':q,'fmt':'json','limit':12})
+                seen={r['mbid'] for r in rows}
+                for a in m.dicts(extra.get('artists')):
+                    mid=m.valid_mid(a.get('id'))
+                    if mid and mid not in seen:
+                        rows.append(m.artist_summary({'foreignArtistId':mid,'artistName':a.get('name'),'disambiguation':a.get('disambiguation'),'genres':[]}));seen.add(mid)
+            except Exception:pass
+        return {'artists':rows[:40],'matches':[]}
+    m.rate(req,'v7search',u['name'],30,60)
+    entity='release-group' if mode=='album' else 'recording'
+    field='releasegroup' if mode=='album' else 'recording'
+    safe=re.sub(r'[\\\"\x00-\x1f]', ' ',q)
+    data=m.public_metadata('mb','/ws/2/'+entity,{'query':field+':"'+safe+'"','fmt':'json','limit':20})
+    rows=[];seen=set()
+    for r in m.dicts(data.get('release-groups' if mode=='album' else 'recordings')):
+        for c in m.dicts(r.get('artist-credit')):
+            a=c.get('artist') or {};mid=m.valid_mid(a.get('id'))
+            if not mid or (mid,r.get('id')) in seen:continue
+            seen.add((mid,r.get('id')));rows.append({'title':str(r.get('title',''))[:200],'artist':str(a.get('name',''))[:200],'mbid':mid,'disambiguation':str(a.get('disambiguation',''))[:150]})
+    return {'artists':[],'matches':rows[:40]}
+
+@m.app.post('/api/v7/duplicates/compare')
+def compare_duplicate(body:dict,req:Request):
+    u=m.who(req,True);m.rate(req,'v7fingerprints',u['name'],8,60)
+    p=safe_file(body.get('path'));q=safe_file(body.get('keep'))
+    if p==q:m.err(400,'Select two different audio files.')
+    a=current_info(p);b=current_info(q)
+    if a.get('error') or b.get('error'):m.err(409,'Audio headers unavailable.')
+    same=digest_file(p)==digest_file(q)
+    result={'identical_file':same,'fingerprint_similarity':None,'note':'Exact SHA-256 match' if same else 'Different file bytes; acoustic comparison is optional.'}
+    if same:return result
+    exe=shutil.which('fpcalc')
+    if not exe:return result|{'note':'Chromaprint not installed; only exact file comparison available.'}
+    def fp(path):
+        out=subprocess.run([exe,'-raw','-json','-length','120',str(path)],stdin=subprocess.DEVNULL,capture_output=True,timeout=35,check=False)
+        data=json.loads(out.stdout)
+        vals=data.get('fingerprint',[])
+        if isinstance(vals,str):vals=[int(x) for x in vals.split(',') if x.strip()]
+        return vals[:20000]
+    try:
+        x,y=fp(p),fp(q);n=min(len(x),len(y))
+        if n<20:raise ValueError('Insufficient audio')
+        similarity=100*(1-sum(((int(x[i])^int(y[i]))&0xffffffff).bit_count() for i in range(n))/(32*n))
+        result.update(fingerprint_similarity=round(similarity,1),note='Approximate aligned Chromaprint similarity over the first 120 seconds. Not proof of identical recording.')
+    except Exception:result['note']='Acoustic fingerprint unavailable for one of the files.'
+    return result

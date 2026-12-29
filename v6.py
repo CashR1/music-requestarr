@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS v6_issues(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v6_repairs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS v6_daily(day TEXT PRIMARY KEY, body TEXT NOT NULL);
 """
-DEFAULT = dict(failure_limit=5, artist_threshold=20, auto_pause_albums=False,
+DEFAULT = dict(failure_limit=5, artist_threshold=20, auto_pause_albums=False, auto_retry_paused=False,
                daily_scan=False, daily_report=True, protect_imports=True,
                flag_duplicates=True, flag_corrupt=True, flag_metadata=True, flag_artwork=True,
                cooldown_hours=48, storage_warning_pct=90)
@@ -169,6 +169,7 @@ def pause_album(cfg,ident,actor):
     if any(p['kind']=='artist' and p['ident']==aid for p in pauses()):m.err(409,'Restore artist monitoring first.')
     snap={'artist_id':aid,'name':str(a.get('title','')),'artist':str((a.get('artist') or {}).get('artistName','')),
           'ts':m.now(),'actor':actor,'state':'pending'}
+    if actor=='automation':snap['retry_at']=m.now()+settings()['cooldown_hours']*3600
     store_pause('album',ident,snap)
     try:
         monitor_albums(cfg,[ident],False)
@@ -518,9 +519,9 @@ def overview(req):
         service('slskd',sl_status)
     else:services['slskd']={'connected':None,'note':'Not configured'}
     service('ListenBrainz',lambda:dict(connected=True, note='Public API reachable') if isinstance(m.public_metadata('lb','/1/stats/sitewide/artists',{'range':'week','count':1}),dict) else {'connected':False})
-    tag=log_events(os.getenv('TAGGER_LOG_PATH','/tagger-data/tagger.log'))
+    native=m.v7.state();tag={'available':True,'updated':native.get('finished'),'events':[{'event':'Native metadata scan '+native.get('status','never'),'date':str(native.get('finished') or ''),'percent':None}]}
     soul=log_events(str(Path(os.getenv('SOULARR_DATA_DIR','/soularr-data'))/'soularr.log'))
-    services['Music Tagger']={'connected':None,'note':'Log available; process status unverified' if tag['available'] else 'Log mount not configured','last_log':tag.get('updated')}
+    services['Metadata engine']={'connected':bool(m.v7.settings()['enabled']),'note':'Built-in native tagging engine','last_log':tag.get('updated')}
     vpn=os.getenv('VPN_HEALTH_URL','')
     if vpn:
         service('VPN',lambda:dict(connected=m.requests.get(vpn,timeout=(3,5),allow_redirects=False).ok,note='Configured health endpoint; not a leak test.'))
@@ -537,7 +538,7 @@ def overview(req):
         request_counts=dict(c.execute('SELECT state,COUNT(*) FROM jobs GROUP BY state').fetchall())
         daily=[{'day':r[0],**json.loads(r[1])} for r in c.execute('SELECT day,body FROM v6_daily ORDER BY day DESC LIMIT 30')][::-1]
     root=music_root();disk=dict(zip(('total','used','free'),shutil.disk_usage(root))) if root else None
-    return {'services':services,'queue':queue,'wanted':summary,'history':history,'logs':{'Soularr':soul,'Music Tagger':tag},'scan':scan_state(),'disk':disk,
+    return {'services':services,'queue':queue,'wanted':summary,'history':history,'logs':{'Soularr':soul,'Metadata engine':tag},'scan':m.v7.state(),'disk':disk,
             'requests':request_counts,'daily':daily,'time':m.now(),'storage_warning_pct':settings()['storage_warning_pct']}
 
 @m.app.get('/api/v6/overview')
@@ -554,20 +555,26 @@ def maintenance(stop):
             if cfg and time.monotonic()-last_poll>=300:
                 last_poll=time.monotonic()
                 day=m.day_utc()
-                if s['auto_pause_albums']:
-                    with LOCK:
+                with LOCK:
+                    if s['auto_retry_paused']:
+                        for pause in [p for p in pauses() if p['kind']=='album' and p.get('actor')=='automation' and p.get('state')=='paused' and p.get('retry_at',m.now()+1)<=m.now()][:5]:
+                            try:restore(cfg,'album',pause['ident'],'automation cooldown')
+                            except Exception:LOG.warning('Cooldown restore deferred for %s',pause['ident'])
+                    if s['auto_pause_albums']:
                         w=wanted(cfg)
-                        # Only confirmed failed-attempt evidence, never age or absence alone.
                         if w['complete'] and w['attempts_available']:
                             for r in [r for r in w['rows'] if r['state']=='repeated failures'][:5]:
-                                try:pause_album(cfg,r['id'],'automation')
+                                # Do not pause repeatedly on the exact same Soularr failure record.
+                                key='cooldown:'+str(r['id']);evidence=[r['attempts'],r['last_failed']]
+                                if (m.v7.obj('v7_runtime',key,{}) or {}).get('evidence')==evidence:continue
+                                try:
+                                    pause_album(cfg,r['id'],'automation')
+                                    m.v7.put('v7_runtime',key,{'evidence':evidence,'ts':m.now()})
                                 except Exception:LOG.warning('Automatic monitoring pause skipped for album %s',r['id'])
                 if day!=last_day:
                     last_day=day
-                    if s['daily_scan'] and music_root():
-                        with LOCK:run_scan()
                     if s['daily_report']:
-                        w=wanted(cfg);summary={'wanted':w['total'],'counts':w['counts'],'paused':len(w['paused']),'scan':scan_state().get('counts',{})}
+                        w=wanted(cfg);summary={'wanted':w['total'],'counts':w['counts'],'paused':len(w['paused']),'scan':m.v7.state().get('counts',{})}
                         with m.db() as c:c.execute('INSERT INTO v6_daily VALUES(?,?) ON CONFLICT(day) DO UPDATE SET body=excluded.body',(day,json.dumps(summary)))
         except Exception:LOG.exception('V0.6 maintenance failed')
         stop.wait(30)

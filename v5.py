@@ -38,11 +38,11 @@ CREATE INDEX IF NOT EXISTS v5_notify_user ON v5_notifications(name,seen,created)
 """
 DEFAULT = dict(lidarr_metadata=True, musicbrainz=True, wikimedia=True, navidrome=True, cover_art=True,
                announcement='', homepage=['daily','weekly','trending','recent','library','community'], backups=True)
-PREF = dict(images='real', genres='', country='', decade='', popularity='any', showcase=False, share_taste=False,
+PREF = dict(images='real', genres='', country='', decade='', popularity='any', showcase=True, share_taste=False,
             title='', favorite='', sections=None, motion=True)
 PHOTO_HOSTS = {'upload.wikimedia.org','assets.fanart.tv','images.fanart.tv','www.theaudiodb.com','theaudiodb.com',
                'artwork.lidarr.audio','images.lidarr.audio','cdn.lidarr.audio','images.plex.tv'}
-USER_AGENT = 'MusicRequestarr/0.6.1 (https://github.com/CashR1/music-requestarr)'
+USER_AGENT = 'MusicRequestarr/0.7.0 (https://github.com/CashR1/music-requestarr)'
 SECTIONS = DEFAULT['homepage']
 LOG = logging.getLogger('music-requestarr.v5')
 
@@ -286,7 +286,8 @@ def serve_artist_source(src):
 @m.app.get('/api/v5/photo/{mid}')
 def photo(mid:str,req:Request):
     u=m.who(req);mid=m.mbid(mid);d,_=cached(mid)
-    if prefs(u['name'])['images']=='abstract' or not d.get('photo'):return RedirectResponse(m.artwork(mid))
+    if prefs(u['name'])['images']=='abstract':return RedirectResponse(m.artwork(mid))
+    if not d.get('photo'):m.err(404,'No artist photo found.')
     m.rate(req,'v5photo',u['name'],180,60)
     candidates=[d['photo']]
     if d.get('photo_provider')=='Lidarr' and not d.get('photo_overridden'):
@@ -345,6 +346,7 @@ def metadata(body:dict,req:Request):
     if prefs(u['name'])['images']!='abstract':
         for row in rows:
             d,_=cached(row['mbid'])
+            row.update(m.art7.hint(row['mbid'],row.get('name','')))
             sec=d.get('secondary_photo')
             if sec and not d.get('photo_overridden'):
                 row['secondary_image']='/api/v061/secondary-photo/'+row['mbid']
@@ -582,6 +584,10 @@ def read_notifications(body:dict,req:Request):
 
 
 def notify(c,name,key,mid,message):
+    pref=c.execute('SELECT body FROM v7_notify WHERE name=?',(name,)).fetchone()
+    if pref:
+        prefs=json.loads(pref[0]);category='releases' if key.startswith('new:') else 'requests' if key.startswith(('available:','complete:')) else 'community'
+        if not prefs.get(category,True):return
     c.execute('INSERT OR IGNORE INTO v5_notifications(name,key,mid,message,created) VALUES(?,?,?,?,?)',(name,key,mid,message,m.now()))
 
 
@@ -803,7 +809,7 @@ def seasons(req:Request):
 def showcases(req:Request):
     m.who(req);out=[]
     with m.db() as c:
-        users=c.execute('SELECT u.name,p.body FROM users u JOIN v5_preferences p ON p.name=u.name WHERE u.enabled=1 LIMIT 200').fetchall()
+        users=c.execute("SELECT u.name,COALESCE(p.body,'{}') FROM users u LEFT JOIN v5_preferences p ON p.name=u.name WHERE u.enabled=1 LIMIT 200").fetchall()
         for name,raw in users:
             p=PREF|json.loads(raw)
             if not p['showcase']:continue
@@ -873,7 +879,10 @@ def club_action(cid:int,body:dict,req:Request):
             mid=m.mbid(body.get('mbid'))
             if c.execute('SELECT COUNT(*) FROM v5_club_artists WHERE club=?',(cid,)).fetchone()[0]>=30:m.err(400,'Club recommendation limit reached.')
             a=m.find_artist(m.config(),mid) or m.lookup(m.config(),mid)
-            c.execute('INSERT OR IGNORE INTO v5_club_artists VALUES(?,?,?)',(cid,mid,plain(a['artistName'],200)))
+            added=c.execute('INSERT OR IGNORE INTO v5_club_artists VALUES(?,?,?)',(cid,mid,plain(a['artistName'],200))).rowcount
+            if added:
+                for (name,) in c.execute('SELECT name FROM v5_club_members WHERE club=? AND name<>?',(cid,u['name'])).fetchall():
+                    notify(c,name,'club:'+str(cid)+':'+mid,mid,club['name']+' · New artist recommendation: '+plain(a['artistName'],200))
         else:m.err(403,'Club action not permitted.')
     return {'saved':True}
 

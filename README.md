@@ -1,10 +1,14 @@
-# Music Requestarr
+# Music Requestarr v0.7.0
 
-**A small request portal for Navidrome, Lidarr and Soularr.**
+**Native metadata engine and artwork manager.** Read [V0.7 features and limits](FEATURES-v0.7.md) and [upgrade instructions](UPGRADE.md) before deployment. The built-in tagger is disabled by default; preview scanning works with a read-only music mount. Stop the old Music Tagger before enabling writes.
+
+## Overview
+
+**A self-hosted music request and library maintenance portal for Navidrome, Lidarr and Soularr.**
 
 Search for an artist, request the entire eligible discography, and keep future releases monitored. Listeners use their existing Navidrome accounts; administrators control access, quotas and approvals. The interface uses paper-and-ink styling, an editorial grid, configurable accents, ASCII-inspired styling and 300 locally generated abstract artworks.
 
-**Status:** v0.6.1 alpha. Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
+**Status:** v0.7.0 alpha. Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
 
 ![v0.1 Discover screen with demonstration data](docs/discover.png)
 

@@ -1,3 +1,35 @@
+# Upgrade from v0.6.1 to v0.7.0
+
+1. Snapshot the existing Requestarr data volume and music dataset. Keep the same app name, port, existing data volume and environment variables. This release creates additive database tables.
+2. Stop/disable the standalone music-tagger container before enabling the native engine. Do not remove its data until the replacement has been verified. The old tagger log mount and TAGGER_LOG_PATH are no longer needed.
+3. Extract this source ZIP into your existing GitHub Desktop repository (preserve .git). Commit and push. Publish the release tag `v0.7.0`. Wait until CI and GHCR publishing complete.
+4. Change only the image in the existing TrueNAS Custom App YAML:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.7.0
+   ```
+
+   The supplied ZIP is source, not a published container image. Keep lidarr, soularr, slskd, and Navidrome configuration. Keep the same existing persistent /data volume. For initial verification, mount your music dataset read-only:
+
+   ```yaml
+   environment:
+     MUSIC_LIBRARY_ROOT: /music
+     MUSIC_LIBRARY_WRITE_ENABLED: "false"
+   volumes:
+     - /mnt/YOUR_POOL/YOUR_MUSIC_DATASET:/music:ro
+   ```
+
+   Merge those entries into the existing YAML, do not replace the whole environment or volumes block. Replace the placeholder path with your actual dataset. Existing V0.6.1 /music and Soularr read-only mounts can stay unchanged. Optional `FANART_API_KEY` enables Fanart.tv; other sources do not need that key.
+5. Log in as admin. In Automatic Tagger review the switches, approved genre list and mappings; save. Run Preview scan and review results under Library Fixes, especially one-track folders and uncertain genres. Open Artwork Manager and refresh missing local artists. This queues lookups; it may take a while for a large library.
+6. When satisfied and only after you have verified backups, stop all other taggers and change the existing /music mount to :rw and MUSIC_LIBRARY_WRITE_ENABLED to "true". Ensure UID/GID 10001 has narrowly scoped dataset permissions. Start with a single manual repair; check Navidrome and Lidarr records. Undo if necessary. Never enable multiple overlapping taggers.
+7. Enable Automatic Tagger for scheduled scanning if desired. Automatic repair and auto-singles consolidation are independent opt-ins. Leave import protection enabled. File edits and metadata backups consume storage. A valid admin Navidrome session permits automatic rescan; use the dashboard rescan button if needed.
+8. Community aggregate participation defaults on for users without saved settings; explicit opt-outs remain. Users can opt out through Profile. Detailed taste sharing remains off by default. Only admin can see and access management endpoints.
+9. For rollback, use the prior image without deleting /data. Rolling back application code does not reverse changes to music files or Lidarr monitoring. Undo using v0.7 before downgrading, or restore verified snapshots. Retain /data/v7-repair-backups and the database together. Do not expose these private backups.
+
+See FEATURES-v0.7.md for exact functionality and limits.
+
+---
+
 # Upgrade from v0.6.0 to v0.6.1
 
 This is a UI/artwork/search hotfix. No new mounts, services, keys or database migration are required.

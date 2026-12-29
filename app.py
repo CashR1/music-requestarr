@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.6.1'
+VERSION = '0.7.0'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -60,6 +60,7 @@ def init():
     with db() as c:
         c.execute('PRAGMA journal_mode=WAL'); c.executescript(SCHEMA)
         c.execute('INSERT INTO v4_job_events(job,state,ts) SELECT id,state,updated FROM jobs WHERE NOT EXISTS(SELECT 1 FROM v4_job_events e WHERE e.job=jobs.id)')
+        v7.init_defaults(c)
     DB.chmod(0o600)
 
 def config():
@@ -248,6 +249,7 @@ def artist_summary(a,existing=None):
         hint=v5.seed_artist(mid, a, bool(existing))
         if existing and existing is not a:hint=v5.seed_artist(mid,existing,True) or hint
         if hint:summary['initial_artwork']=hint
+        summary.update(art7.hint(mid,summary['name']))
     return summary
 
 def change_job(jid,**values):
@@ -331,8 +333,10 @@ async def lifespan(app):
     init(); stop=threading.Event(); t=threading.Thread(target=worker,args=(stop,),daemon=True); t.start()
     maintenance=threading.Thread(target=v5.maintenance,args=(stop,),daemon=True); maintenance.start()
     stack=threading.Thread(target=v6.maintenance,args=(stop,),daemon=True); stack.start()
+    tagger=threading.Thread(target=v7.maintenance,args=(stop,),daemon=True); tagger.start()
+    art_worker=threading.Thread(target=art7.worker,args=(stop,),daemon=True); art_worker.start()
     yield
-    stop.set(); t.join(timeout=2); maintenance.join(timeout=2); stack.join(timeout=2)
+    stop.set(); t.join(timeout=2); maintenance.join(timeout=2); stack.join(timeout=2); tagger.join(timeout=2); art_worker.join(timeout=2)
 
 app=FastAPI(title='Music Requestarr',version=VERSION,docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.mount('/static',StaticFiles(directory=BASE/'static'),name='static')
@@ -342,7 +346,7 @@ async def security(req,call_next):
         if req.headers.get('X-Music-Requests')!='1': return JSONResponse({'detail':'Missing same-origin request header.'},403)
         if req.headers.get('sec-fetch-site')=='cross-site': return JSONResponse({'detail':'Cross-site requests blocked.'},403)
         try:
-            if int(req.headers.get('content-length','0'))>65536: return JSONResponse({'detail':'Request too large.'},413)
+            if int(req.headers.get('content-length','0'))>(12*1024*1024 if req.url.path=='/api/v7/artwork/upload' else 65536): return JSONResponse({'detail':'Request too large.'},413)
         except ValueError: return JSONResponse({'detail':'Invalid request.'},400)
     res=await call_next(req)
     res.headers['X-Content-Type-Options']='nosniff';res.headers['X-Frame-Options']='DENY';res.headers['Referrer-Policy']='no-referrer'
@@ -387,6 +391,7 @@ def setup(body:dict,req:Request,response:Response):
         c.execute('BEGIN IMMEDIATE')
         if c.execute('SELECT 1 FROM config').fetchone():err(409,'Already configured.')
         c.execute('INSERT INTO config VALUES(1,?)',(json.dumps(cfg),));c.execute('INSERT INTO users(name,admin,enabled,auto,created) VALUES(?,1,1,1,?)',(name,now()))
+    with db() as c:v7.init_defaults(c,name)
     session_start(response,name,str(body.get('password','')),cfg['navidrome_url']);return {'ok':True}
 @app.post('/api/login')
 def login(body:dict,req:Request,response:Response):
@@ -398,6 +403,7 @@ def login(body:dict,req:Request,response:Response):
     with db() as c:
         c.execute('INSERT INTO users(name,admin,created) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET admin=excluded.admin',(name,int(admin),now()))
         if not c.execute('SELECT enabled FROM users WHERE name=?',(name,)).fetchone()[0]:err(403,'Portal account disabled.')
+    with db() as c:v7.init_defaults(c,name)
     session_start(response,name,str(body.get('password','')),cfg['navidrome_url']);return {'ok':True}
 @app.post('/api/logout')
 def logout(req:Request,response:Response):
@@ -866,7 +872,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.6.1 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.7.0 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
@@ -1113,3 +1119,7 @@ SCHEMA += v5.SCHEMA
 
 import v6
 SCHEMA += v6.SCHEMA
+
+import v7
+SCHEMA += v7.SCHEMA
+import art7

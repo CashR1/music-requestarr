@@ -1,6 +1,6 @@
 services:
   music-requestarr:
-    image: ghcr.io/YOUR_GITHUB_USERNAME/music-requestarr:0.6.1
+    image: ghcr.io/YOUR_GITHUB_USERNAME/music-requestarr:0.7.0
     container_name: music-requestarr
     ports:
       - "19473:8080"
@@ -11,7 +11,7 @@ services:
       MUSIC_LIBRARY_ROOT: /music
       MUSIC_LIBRARY_WRITE_ENABLED: "false"
       SOULARR_DATA_DIR: /soularr-data
-      TAGGER_LOG_PATH: /tagger-data/tagger.log
+      # FANART_API_KEY: "optional-fanart-api-key"
       # VPN_HEALTH_URL: http://YOUR_PRIVATE_HEALTH_ENDPOINT
       TZ: UTC
     volumes:
@@ -19,8 +19,7 @@ services:
       # Optional: replace with your actual TrueNAS dataset paths.
       # - /mnt/YOUR_POOL/YOUR_MUSIC_DATASET:/music:ro
       # - /mnt/YOUR_POOL/YOUR_SOULARR_DATA:/soularr-data:ro
-      # - /mnt/YOUR_POOL/YOUR_TAGGER_LOG_DIRECTORY:/tagger-data:ro
-      # To apply single repairs: change /music:ro to /music:rw and
+      # To enable library repairs: change /music:ro to /music:rw and
       # set MUSIC_LIBRARY_WRITE_ENABLED: "true". Keep other mounts read-only.
     restart: unless-stopped
     security_opt:

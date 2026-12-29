@@ -1,3 +1,12 @@
+# v0.7.0
+
+- Built-in configurable metadata engine replaces external Music Tagger integration.
+- Unified Library Fixes and File Explorer, editable genre rules, job queue, repair previews and reversible backups.
+- Persistent artwork manager, provider diagnostics, local embedded covers and manual uploads.
+- Default community participation with explicit opt-outs preserved, notification preferences and expanded search.
+- Optional timed Wanted cooldown restore, collapsible sidebar and mobile layout.
+- See FEATURES-v0.7.md and UPGRADE.md before enabling writes.
+
 # Changelog
 
 ## 0.6.1 (alpha)
