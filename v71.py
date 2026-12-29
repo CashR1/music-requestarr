@@ -33,12 +33,13 @@ def diagnostics(req:Request):
 
 def conn_extra():
     return t.obj('v71_connections','keys',{}) or {}
+def lastfm_key():return conn_extra().get("lastfm_key",os.getenv("LASTFM_API_KEY",""))
 def fanart_key():return conn_extra().get('fanart_key',os.getenv('FANART_API_KEY',''))
 
 @m.app.get('/api/v71/connections')
 def connections(req:Request):
     m.who(req,True);cfg=m.config() or {};sl=m.v4_settings()
-    return {'lidarr_url':cfg.get('lidarr_url',''),'navidrome_url':cfg.get('navidrome_url',''),'soularr_url':cfg.get('soularr_url',''),'slskd_url':sl.get('slskd_url',''),'lidarr_key_set':bool(cfg.get('lidarr_key')),'slskd_key_set':bool(sl.get('slskd_key')),'fanart_key_set':bool(fanart_key()),'fanart_source':'editor' if 'fanart_key' in conn_extra() else 'environment'}
+    return {'lidarr_url':cfg.get('lidarr_url',''),'navidrome_url':cfg.get('navidrome_url',''),'soularr_url':cfg.get('soularr_url',''),'slskd_url':sl.get('slskd_url',''),'lidarr_key_set':bool(cfg.get('lidarr_key')),'slskd_key_set':bool(sl.get('slskd_key')),'fanart_key_set':bool(fanart_key()),'lastfm_key_set':bool(lastfm_key()),'fanart_source':'editor' if 'fanart_key' in conn_extra() else 'environment'}
 
 def key_value(body,k,old,required=False):
     val=body.get(k)
@@ -51,7 +52,7 @@ def key_value(body,k,old,required=False):
 @m.app.post('/api/v71/connections')
 def save_connections(body:dict,req:Request):
     u=m.who(req,True)
-    if set(body)-{'lidarr_url','lidarr_key','soularr_url','slskd_url','slskd_key','fanart_key','remove_fanart_key','remove_slskd_key'}:m.err(400,'Unsupported connection field. Navidrome login and URL are managed in Service configuration.')
+    if set(body)-{'lidarr_url','lidarr_key','soularr_url','slskd_url','slskd_key','fanart_key','remove_fanart_key','remove_slskd_key','lastfm_key','remove_lastfm_key'}:m.err(400,'Unsupported connection field. Navidrome login and URL are managed in Service configuration.')
     if not m.config():m.err(409,'Complete initial setup first.')
     if t.WORK_LOCK.locked():m.err(409,'Wait for metadata maintenance to finish.')
     old=m.config();sl=m.v4_settings();extra=conn_extra()
@@ -64,6 +65,8 @@ def save_connections(body:dict,req:Request):
     if newsl['slskd_url']!=sl['slskd_url'] and not body.get('slskd_key'):newsl['slskd_key']=''
     newsl['slskd_key']=key_value(body,'slskd_key',newsl['slskd_key'])
     if body.get('remove_slskd_key') is True:newsl['slskd_key']=''
+    if body.get('lastfm_key'):extra['lastfm_key']=key_value(body,'lastfm_key','')
+    if body.get('remove_lastfm_key') is True:extra['lastfm_key']=''
     if body.get('fanart_key'):extra['fanart_key']=key_value(body,'fanart_key','')
     if body.get('remove_fanart_key') is True:extra['fanart_key']=''
     lid_changed=cfg['lidarr_url']!=old['lidarr_url'] or cfg['lidarr_key']!=old['lidarr_key']

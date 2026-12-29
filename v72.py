@@ -14,8 +14,8 @@ CREATE INDEX IF NOT EXISTS v72_issues_path ON v7_issues(json_extract(body,'$.pat
 CREATE INDEX IF NOT EXISTS v72_issues_kind ON v7_issues(json_extract(body,'$.kind'));
 CREATE INDEX IF NOT EXISTS v72_repairs_time ON v7_repairs(json_extract(body,'$.ts'));
 """
-KINDS={'missed singles','incorrect genres','metadata','duplicates','low quality','corrupted audio','missing artwork'}
-SWITCHES={'missed singles':'singles','incorrect genres':'genre','duplicates':'duplicates','low quality':'quality','corrupted audio':'corrupt','missing artwork':'missing_art'}
+KINDS={'missed singles','incorrect genres','missing genres','inconsistent genres','metadata','duplicates','low quality','corrupted audio','missing artwork'}
+SWITCHES={'missed singles':'singles','incorrect genres':'genre','missing genres':'missing_genre','inconsistent genres':'album_genre_consistency','duplicates':'duplicates','low quality':'quality','corrupted audio':'corrupt','missing artwork':'missing_art'}
 
 def enabled_kinds(s=None):
     s=s or t.settings()
@@ -24,6 +24,13 @@ def enabled_kinds(s=None):
 def filter_sql(kind='',q='',s=None):
     active=sorted(enabled_kinds(s))
     clause=" WHERE id NOT IN (SELECT id FROM v71_dismissed) AND json_extract(body,'$.kind') IN ("+','.join('?' for _ in active)+") AND (?='' OR json_extract(body,'$.kind')=?) AND (?='' OR instr(lower(json_extract(body,'$.path')),?)>0)"
+    conf=s or t.settings()
+    meta=[]
+    for key,flag in [('artist','artist'),('albumartist','albumartist'),('title','title_cleanup')]:
+        if conf[flag]:meta.append("json_extract(body,'$.suggested."+key+"') IS NOT NULL")
+    if conf['extra_fields'] or conf['remove_mbid']:meta.append("json_array_length(json_extract(body,'$.remove'))>0")
+    if conf['missing_title_album']:meta.append("(json_extract(body,'$.tags.title')='' OR json_extract(body,'$.tags.album')='')")
+    clause+=" AND (json_extract(body,'$.kind')!='metadata' OR ("+(' OR '.join(meta) if meta else '0')+"))"
     return clause,(*active,kind,kind,q[:200].casefold(),q[:200].casefold())
 
 def active_counts(c,s=None):
@@ -34,10 +41,10 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None):
     """Only use saved scanner suggestions. Unknown values are never invented."""
     path=row.get('path','');sig=row.get('signature');kind=row.get('kind')
     if kind not in enabled_kinds(conf) or not row.get('repairable') or not isinstance(sig,list) or len(sig)!=2:return None
-    if kind not in ('missed singles','incorrect genres','metadata'):return None
+    if kind not in ('missed singles','incorrect genres','missing genres','inconsistent genres','metadata'):return None
     changes=dict(row.get('suggested') or {});remove=list(row.get('remove') or [])
     move=False;tags=row.get('tags') or {}
-    if kind=='incorrect genres':
+    if kind in ('incorrect genres','missing genres','inconsistent genres'):
         if not changes.get('genre') and genre:changes={'genre':genre}
         changes={k:x for k,x in changes.items() if k=='genre' and x in conf['genres']}
     elif kind=='missed singles':
@@ -46,14 +53,17 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None):
         inside=parts[1].casefold()=='singles'
         # Legacy rows are still safe: repair rechecks one-file source + signature.
         if row.get('single_reason')=='tagged outside multi-file folder':return None
-        move=not inside and move_singles
+        move=not inside and move_singles and conf['singles_folder'] and row.get('single_move',True)
         changes={'album':'Singles'}
         # Do not override administrator's previous explicit artist identities.
         if conf['artist'] and not (locks or {}).get('artist'):changes['artist']=parts[0]
         if conf['albumartist'] and not (locks or {}).get('albumartist'):changes['albumartist']=parts[0]
+    if kind=='metadata':
+        changes={k:x for k,x in changes.items() if conf.get('title_cleanup' if k=='title' else k,True)}
+        remove=[k for k in remove if conf['remove_mbid' if 'musicbrainz' in k.casefold() else 'extra_fields']]
     changes={k:x for k,x in changes.items() if k in t.TAG_KEYS and isinstance(x,str) and x.strip() and len(x)<=300 and not any(ord(c)<32 for c in x) and (k!='genre' or x in conf['genres'])}
     if kind!='missed singles' and not changes and not remove:return None
-    if kind=='missed singles' and not move and tags.get('album','').casefold()=='singles':return None
+    if kind=='missed singles' and not move and (tags.get('album','').casefold()=='singles' or not conf['singles_metadata']):return None
     return {'path':path,'signature':sig,'changes':changes,'remove':remove,'move':move,'source_ids':[row['id']]}
 
 def selection(body,c,conf):
@@ -66,6 +76,7 @@ def selection(body,c,conf):
     ids=set(ids);excluded=set(excluded)
     if not all_rows and not ids:m.err(400,'Select at least one issue.')
     clause,args=filter_sql(kind,q,conf)
+    extra,more=m.v73.scope_sql(body);clause+=extra;args+=more
     if not all_rows and len(ids)<=500:
         clause+=' AND id IN ('+','.join('?' for _ in ids)+')';args=(*args,*sorted(ids))
     selected=[]
@@ -81,6 +92,8 @@ def create_plan(body:dict,req:Request):
     if not isinstance(genre,str) or genre and genre not in conf['genres']:m.err(400,'Choose an approved genre.')
     if action=='fix' and not v.write_enabled():m.err(409,'Music library writes are disabled.')
     move=body.get('move_singles',True) is True
+    if body.get('scope_edit') is True:
+        return scope_edit_plan(body,u,conf)
     with m.db() as c:
         rows=selection(body,c,conf)
         locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
@@ -102,15 +115,42 @@ def create_plan(body:dict,req:Request):
         plans=[p for k,p in grouped.items() if k not in conflicts]
         skipped=len(rows)-sum(len(p['source_ids']) for p in plans)
     ident=uuid.uuid4().hex
-    estimated=sum(int(p['signature'][0]) for p in plans if action=='fix' and str(p['signature'][0]).isdigit())
-    summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,'backup_bytes':estimated,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3]}
+    estimate=m.v73.estimate_backup(plans,conf) if action=='fix' else {'backup_bytes':0,'backup_mode':conf['backup_mode'],'full_backups':0,'metadata_backups':0,'no_backups':0}
+    summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,**estimate,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3]}
+    if action=='fix' and body.get('learn_genre') is True:
+        sources={r['path']:r.get('tags',{}).get('genre','') for r in rows}
+        for p in plans:
+            source=sources.get(p['path'],'');p['learn_genre']=bool(p['changes'].get('genre') and source and source not in conf['genres'] and len(source)<=120)
+    return save_draft(u,summary,plans)
+
+def save_draft(u,summary,plans):
     if not plans:return summary|{'id':None}
+    ident=summary['id']
     with m.db() as c:
         c.execute("DELETE FROM v72_plans WHERE state='draft' AND created<?",(m.now()-900,))
         c.execute("DELETE FROM v72_plans WHERE id IN (SELECT id FROM v72_plans WHERE actor=? AND state='draft' ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 8)",(u['name'],))
         c.execute("DELETE FROM v72_plans WHERE state IN ('done','cancelled') AND created<?",(m.now()-86400,))
         c.execute("INSERT INTO v72_plans VALUES(?,?,?,'draft',?)",(ident,u['name'],m.now(),json.dumps({'summary':summary,'items':plans})))
     return summary
+
+def scope_edit_plan(body,u,conf):
+    if body.get('action','fix')!='fix' or not body.get('artist'):m.err(400,'Select an artist or album scope.')
+    changes=t.validate_changes(body.get('changes',{}))
+    if not changes or set(changes)-{'genre','artist','albumartist','album'}:m.err(400,'Group edits support genre, artist, album artist and album.')
+    if 'album' in changes and not body.get('album'):m.err(400,'Album title edits require an album scope.')
+    clause,args=m.v73.scope_sql(body)
+    # v7_files have a real path column; use the exact same boundary semantics.
+    clause=clause.replace("json_extract(body,'$.path')",'path')
+    plans=[];total=0
+    with m.db() as c:
+        for rel,raw in c.execute('SELECT path,body FROM v7_files WHERE 1=1'+clause,args):
+            total+=1;info=json.loads(raw)
+            if info.get('error') or Path(rel).suffix.lower() not in v.REPAIRABLE:continue
+            applied={k:x for k,x in changes.items() if info.get('values',{}).get(k)!=[x]}
+            if not applied:continue
+            plans.append({'path':rel,'signature':info['signature'],'changes':applied,'remove':[],'move':False,'source_ids':[]})
+    summary={'id':uuid.uuid4().hex,'action':'fix','selected':total,'eligible':len(plans),'covered':len(plans),'skipped':total-len(plans),'scope_edit':True,**m.v73.estimate_backup(plans,conf),'backup_free':shutil.disk_usage(m.DATA).free,'moves':0,'sample':plans[:3]}
+    return save_draft(u,summary,plans)
 
 @m.app.post('/api/v72/apply')
 def apply(body:dict,req:Request):
@@ -122,6 +162,7 @@ def apply(body:dict,req:Request):
         row=c.execute('SELECT * FROM v72_plans WHERE id=?',(ident,)).fetchone()
         if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
         data=json.loads(row['body']);summary=data['summary']
+        if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
         if summary['action']=='fix' and not v.write_enabled():m.err(409,'Music library writes are disabled.')
         if c.execute("SELECT COUNT(*) FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running')").fetchone()[0]>=200:m.err(409,'Maintenance queue is full.')
         job={'id':uuid.uuid4().hex,'kind':'bulk '+summary['action'],'actor':u['name'],'status':'queued','created':m.now(),'body':{'plan':ident,'total':summary['eligible'],'selected':summary['selected'],'skipped':summary['skipped'],'backup_bytes':summary['backup_bytes']}}
@@ -143,6 +184,9 @@ def run_batch(job):
         if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
         data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
     action=data['summary']['action'];items=data['items'];errors=[];done=failed=0;checked=0;last=0;conf=t.settings()
+    if action=='fix' and data['summary'].get('backup_mode','full')!=conf['backup_mode']:
+        with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled',body='{}' WHERE id=?",(ident,))
+        m.err(409,'Backup policy changed. Preview again.')
     def progress(force=False):
         nonlocal last
         if force or time.monotonic()-last>=0.8:
@@ -214,18 +258,28 @@ def auto_scan_tick(last_probe):
         try:t.job_enqueue('scan','repair refresh',{'full':False,'apply':False});t.put('v7_runtime','quick-refresh',{'pending':False,'updated':now})
         except m.HTTPException:pass
         return last_probe
-    if not m.config() or not conf['enabled'] or not (conf['watch_changes'] or conf['scheduled_scan']):return last_probe
+    if not m.config() or not conf['enabled']:return last_probe
     elapsed=now-(scan.get('finished') or 0)
     backoff=min(3600,60*2**min(6,scan.get('failure_streak',0))) if scan.get('failure_streak') else 0
     if scan.get('status')=='cancelled':backoff=max(backoff,300)
     if elapsed<backoff:return last_probe
-    # Settings changes also invalidate prior issue suggestions even if file bytes are unchanged.
     stamp=json.dumps(conf,sort_keys=True)
     scanned=t.obj('v7_runtime','scan-config',{}) or {}
-    reason=None
-    if not scan.get('finished') or scanned.get('value')!=stamp:reason='Initial or configuration change'
-    elif conf['scheduled_scan'] and elapsed>=conf['interval_minutes']*60:reason='Scheduled scan'
-    elif conf['auto_apply'] and (scan.get('remaining_plans') or scan.get('deferred')) and elapsed>=300:reason='Deferred repairs'
+    last_full=(t.obj('v7_runtime','last-full',{}) or {}).get('ts') or (t.obj('v7_runtime','full-schedule-baseline',{}) or {}).get('ts') or now
+    if conf['full_scan_schedule'] and not (t.obj('v7_runtime','full-schedule-baseline',{}) or {}).get('ts'):
+        t.put('v7_runtime','full-schedule-baseline',{'ts':now})
+    enrichment=t.obj('v7_runtime','genre-refresh',{}) or {}
+    with m.db() as c:pending_auto=bool(c.execute('SELECT 1 FROM v73_pending_auto LIMIT 1').fetchone())
+    reason=None;full=False;apply=conf['auto_apply'] and v.write_enabled();new_only=True
+    if not scan.get('finished') or not scanned.get('value'):
+        reason='Initial library index';apply=False
+    elif conf['full_scan_schedule'] and now-last_full>=conf['full_scan_hours']*3600:
+        reason='Scheduled full scan';full=True
+    elif scanned.get('value')!=stamp:reason='Configuration change'
+    elif conf['scheduled_scan'] and elapsed>=conf['interval_minutes']*60:reason='Scheduled incremental check'
+    elif pending_auto and apply and m.v73.repair_allowed(conf) and elapsed>=300:reason='Deferred new-file repairs'
+    elif enrichment.get('pending') and elapsed>=300:
+        reason='New genre evidence'
     elif conf['watch_changes'] and time.monotonic()-last_probe>=60:
         last_probe=time.monotonic()
         try:probe=change_probe(root)
@@ -233,7 +287,9 @@ def auto_scan_tick(last_probe):
         t.put('v7_runtime','watch',probe)
         if probe['changed'] or probe['missing'] or probe['errors']:reason='Library files changed or inaccessible'
     if reason:
-        try:t.job_enqueue('scan','automatic tagger',{'full':False,'apply':conf['auto_apply'],'reason':reason})
+        try:
+            t.job_enqueue('scan','automatic tagger',{'full':full,'apply':apply,'new_only':new_only,'reason':reason})
+            if reason=='New genre evidence':t.put('v7_runtime','genre-refresh',{'pending':False,'updated':now})
         except m.HTTPException:pass
     return last_probe
 

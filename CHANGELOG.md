@@ -1,3 +1,13 @@
+# v0.7.3
+
+- 1,094 curated genre aliases in the existing approved vocabulary, normalized spelling, exact matching, local album/artist consensus, cached exact-identity external enrichment, user-defined mapping learning and unmapped-genre reports.
+- Separate incorrect, missing and inconsistent genre categories; configurable detection and automatic-fix matrix.
+- Artist → album → song drilldown, group-scoped issue selection, complete indexed artist/album metadata editing, and themed confirmations.
+- No permanent backup by default for tag-only repairs; optional FLAC comment backup or entire-file backup. Moves/quarantine retain full backups. No-backup edits have no undo.
+- Default new-file detection, incremental metadata/index updates, independent optional scheduled full scans, automatic repair window, and pending new-file retries.
+- Genre distribution, health score, tagging statistics, and masked optional Last.fm API key.
+- Existing data, users, configuration and saved custom mappings preserved. Additive database migration.
+
 # v0.7.2
 
 - Inline Yes, fix / No, dismiss controls with current and proposed tags and explicit single-file move destinations.

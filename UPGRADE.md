@@ -1,3 +1,23 @@
+# Upgrade from v0.7.2 to v0.7.3
+
+1. Preserve your current /data volume. A TrueNAS dataset snapshot is recommended before mass tag edits, especially because tag-only backups default to none in this release.
+2. Extract the ZIP over the existing GitHub Desktop repository, retaining .git. Commit and push. Publish release/tag `v0.7.3`; wait for the CI and GHCR publish workflows to finish.
+3. Keep the existing TrueNAS YAML, volumes, environment, paths, ports and keys. Update only the image:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.7.3
+   ```
+
+   This is a source release, not a prepublished container. The database migration is additive.
+4. Under Automatic Tagger, check Enable automatic tagger, Watch new and changed files, and Apply safe metadata rules automatically. Fresh writable installations default to safe automatic new-file tagging; previously saved enable/disable choices are preserved. Scheduled full scans default to off and are independent. Choose a repair time window if desired.
+5. Set Backup policy for tag-only repairs. None is the new default; no undo is possible for these edits. The metadata option saves FLAC Vorbis comments; other formats use a full backup. Moves and duplicate quarantine always retain full backups. Existing backups are not deleted or converted.
+6. Review the Library Fixes configuration matrix and Genre Manager. The shipped dictionary expands to 1,094 aliases, retaining custom mappings and approved genre choices. Turn on artist metadata and background enrichment if desired; optional Last.fm API key is entered under Settings → Connections. Run a preview scan to rebuild suggestions, then inspect grouped artist/album results.
+7. To update existing files, select the relevant issue group and confirm Fix group, or run a manual automatic-fixes job. The automatic watcher focuses on new/changed files, not a mass rewrite of your existing library. Keep Lidarr import protection enabled and use one music tagger only.
+
+See FEATURES-v0.7.3.md for detailed behavior and limitations.
+
+---
+
 # Upgrade from v0.7.1 to v0.7.2
 
 1. Back up your existing Requestarr data volume and snapshot the music dataset. Stop the standalone tagger if it is still running.

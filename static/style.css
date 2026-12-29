@@ -277,3 +277,34 @@ textarea[aria-label="JSON connection editor"]{font-family:ui-monospace,monospace
  .v72-issue .actions{flex-wrap:wrap}
  .v72-toolbar{padding:10px}
 }
+
+/* V0.7.3: compact hierarchical maintenance and accessible rule matrix */
+.v73-rule-grid{display:grid;grid-template-columns:minmax(0,1fr) 64px 68px;align-items:center;gap:0 8px}
+.v73-rule-grid>*{min-width:0;border-bottom:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.v73-rule-grid input{justify-self:center;width:20px;height:20px;margin:7px 0;padding:0}
+.v73-rule-grid>strong:not(:first-child),.v73-rule-grid>span.meta{text-align:center;font-size:11px}
+.v73-breadcrumb,.v73-config-note{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0;min-width:0}
+.v73-config-note{justify-content:space-between}
+.v73-group{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:10px 0;min-width:0;padding:16px}
+.v73-group-title{display:flex;align-items:center;gap:14px;min-width:0}
+.v73-group-title h3{margin:0;overflow-wrap:anywhere}
+.v73-group-title p{margin:5px 0 0}
+.v73-folder-symbol{width:42px;height:42px;flex:none;display:grid;place-items:center;border:1px solid var(--line);font-size:20px;color:var(--accent)}
+.v73-group .actions{margin:0;flex-wrap:wrap;justify-content:flex-end}
+.v73-song-group{border:1px solid var(--line);border-radius:8px;margin:12px 0;padding:12px;min-width:0}
+.v73-song-header{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:4px 4px 12px;overflow-wrap:anywhere}
+.v73-song-group .v72-issue{margin:6px 0}
+.v73-unknown-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,.8fr) auto;gap:10px;align-items:center;border-top:1px solid var(--line);padding:12px 0}
+.v73-unknown-row strong,.v73-unknown-row small{display:block;overflow-wrap:anywhere}
+.v73-genre-bar{margin:9px 0}.v73-genre-bar progress{display:block;width:100%;height:8px}
+.v73-dialog-actions{justify-content:flex-end;border-top:1px solid var(--line);padding-top:14px;margin-top:16px}
+.v73-confirm-detail{margin:16px 0}
+@media(max-width:750px){
+ .v73-group{align-items:stretch;flex-direction:column;gap:12px}
+ .v73-group .actions{justify-content:flex-start}
+ .v73-group .actions button{flex:1 1 44%;min-width:0}
+ .v73-unknown-row{grid-template-columns:minmax(0,1fr) auto}
+ .v73-unknown-row>div:first-child{grid-column:1/-1}
+ .v73-rule-grid{grid-template-columns:minmax(0,1fr) 53px 58px;gap:0 5px}
+ .v73-song-group{padding:8px}
+}
