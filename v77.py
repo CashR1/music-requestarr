@@ -1,13 +1,8 @@
-"""V0.7.7: preserve original release identities while grouping synthetic Singles."""
-import hashlib
+"""Read legacy Singles evidence and resolve local genres. Never writes proprietary grouping tags."""
 import re
-from pathlib import Path
 
 GROUP_TAG = 'REQUESTARR_ALBUMID'
 INDEX_VERSION = 1
-
-def group_id(artist):
-    return 'requestarr-singles-' + hashlib.sha256(artist.encode('utf-8')).hexdigest()[:32]
 
 def _text(value):
     if hasattr(value, 'text'): value = value.text
@@ -36,22 +31,6 @@ def protected_release(info):
     data=info.get('singles_identity', {})
     types={x.strip().lower() for v in data.get('release_types',[]) for x in re.split(r'[;,/|]',v)}
     return bool(types & {'album','ep'} or data.get('multi_track'))
-
-def set_group(raw, path, value):
-    if raw.tags is None: raw.add_tags()
-    tags=raw.tags
-    for key in list(tags.keys()):
-        if _norm(key)=='requestarralbumid': del tags[key]
-    if value:
-        suffix=Path(path).suffix.lower()
-        if suffix=='.mp3':
-            from mutagen.id3 import TXXX
-            tags.add(TXXX(encoding=3,desc=GROUP_TAG,text=[value]))
-        elif suffix=='.m4a':
-            from mutagen.mp4 import MP4FreeForm
-            tags['----:com.apple.iTunes:'+GROUP_TAG]=[MP4FreeForm(value.encode('utf-8'))]
-        else: tags[GROUP_TAG]=[value]
-    raw.save()
 
 def local_genre(values, conf, evidence, base_decision):
     """Only use strong, explicitly approved local hints; never guess an unrelated genre."""

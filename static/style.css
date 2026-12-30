@@ -388,3 +388,8 @@ textarea[aria-label="JSON connection editor"]{font-family:ui-monospace,monospace
   .v76-file-table th:nth-child(n+4),.v76-file-table td:nth-child(n+4){display:none}
   .v76-file-table .v76-mobile-genre{display:block}
 }
+
+/* 0.7.8 inline repair results; no blocking confirmation dialog. */
+.v78-plan-summary{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center;padding:1rem;border:1px solid var(--line,#586477);background:var(--panel,#1f2632);margin:.75rem 0}
+.v78-plan-summary p{margin:0;flex:1 1 14rem}.v78-plan-summary button{margin-left:auto}
+@media(max-width:700px){.v78-plan-summary{display:grid;gap:.5rem}.v78-plan-summary button{margin-left:0;width:100%}}

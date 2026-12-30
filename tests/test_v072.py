@@ -61,6 +61,7 @@ class InlineFixTest(unittest.TestCase):
         self.setup_portal();root=Path(self.tmp.name)/'music'
         for i in range(36):self.file(root,f'A/Album {i}/Track {i}.mp3')
         with patch.dict(os.environ,self.env(root)),patch.object(v,'current_info',side_effect=self.info):
+            self.post('/v7/settings',{'quality':True})
             v.scan_library()
             p=self.make_plan({'all':True,'kind':'low quality','action':'dismiss'});self.assertEqual(p['eligible'],36)
             j=self.queue(p);v.process_job();self.assertEqual(v.obj('v7_jobs',j['id'])['progress']['succeeded'],36)
@@ -74,6 +75,7 @@ class InlineFixTest(unittest.TestCase):
         self.setup_portal();root=Path(self.tmp.name)/'music';a=self.file(root,'A/Album/Track.mp3')
         self.file(root,'A/Other/Track.mp3')
         with patch.dict(os.environ,self.env(root)),patch.object(v,'current_info',side_effect=self.info) as read:
+            self.post('/v7/settings',{'duplicates':True,'quality':True,'missing_art':True})
             v.scan_library()
             counts=self.client.get('/api/v7/issues').json()['counts'];self.assertGreater(counts['duplicates'],0);self.assertGreater(counts['missing artwork'],0)
             self.post('/v7/settings',{'enabled':True,'watch_changes':True,'scheduled_scan':False,'duplicates':False,'quality':False,'missing_art':False})
@@ -91,6 +93,7 @@ class InlineFixTest(unittest.TestCase):
         subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=44100:cl=mono','-t','1','-metadata','title=Track','-metadata','artist=A','-metadata','album_artist=A','-metadata','album=Release','-metadata','genre=Midwest Emo','-y',str(p)],check=True)
         os.utime(p,(time.time()-1800,)*2)
         with patch.dict(os.environ,self.env(root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}),patch.object(v,'rescan',return_value=True):
+            self.post('/v7/settings',{'backup_mode':'full'})
             v.scan_library();preview=self.make_plan({'all':True,'action':'fix'});self.assertEqual(preview['eligible'],1);self.assertEqual(preview['moves'],1)
             j=self.queue(preview);v.process_job();job=v.obj('v7_jobs',j['id']);self.assertEqual(job['status'],'complete',job)
             dest=root/'A'/'Singles'/'Track.flac';self.assertTrue(dest.exists());self.assertFalse(p.exists())

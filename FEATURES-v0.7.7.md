@@ -1,5 +1,7 @@
 # Music Requestarr v0.7.7
 
+**Historical only. v0.7.8 retires the private album ID. Follow [UPGRADE.md](UPGRADE.md) instead.**
+
 ## One Singles album per artist without discarding MusicBrainz metadata
 
 The scanner detects album identity independently of folder placement or the album text. A file can already have ALBUM=Singles and still be a missed single. A stable, private REQUESTARR_ALBUMID tag is generated from its artist folder, and its album artist is normalized to that folder. The original MusicBrainz release, release group, recording and track IDs, release dates, track/disc numbers and embedded artwork stay intact. No real MusicBrainz identifier is invented or reused as a synthetic release ID.

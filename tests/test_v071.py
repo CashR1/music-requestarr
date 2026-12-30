@@ -95,7 +95,7 @@ class ReliabilityTest(unittest.TestCase):
             self.assertEqual(self.client.get('/api/v7/issues?kind=missed%20singles').json()['total'],1)
             info=self.info(p);info['values']['artist']=['Custom'];info['tags']['artist']='Custom'
             changes,_=v.plan_for(rel,info,v.settings(),manual_locks={rel:{'artist':'Custom'}})
-            self.assertNotIn('artist',changes)
+            self.assertEqual(changes['artist'],'A')
             self.assertEqual(self.post('/v7/preview',{'path':rel,'signature':v.signature(p),'changes':{'genre':'Not approved'}}).status_code,400)
 
     def test_wanted_skips_stale_evidence_and_advances(self):
@@ -130,4 +130,4 @@ class ReliabilityTest(unittest.TestCase):
             self.assertEqual(v.safe_audio_info(p)['tags']['artist'],'Correct Artist')
             self.assertEqual(v.settings()['mappings']['unusual style'],'Emo')
             self.assertEqual(v.obj('v7_manual',rel)['artist'],'Correct Artist')
-            self.assertNotIn('artist',v.plan_for(rel,v.safe_audio_info(p),v.settings())[0])
+            self.assertEqual(v.plan_for(rel,v.safe_audio_info(p),v.settings())[0]['artist'],'Folder Artist')

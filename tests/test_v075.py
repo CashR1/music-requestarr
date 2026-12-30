@@ -62,13 +62,14 @@ class ACLAndGroupTest(unittest.TestCase):
         p.rename(target);f=FLAC(target);f['album']=['Singles'];f['artist']=['Different credited artist'];f.save();os.chmod(target,0o664);os.utime(target,(time.time()-1800,)*2)
         other=target.parent.parent/'Other Release'/'Other.flac';other.parent.mkdir();shutil.copyfile(target,other);f=FLAC(other);f['album']=['Album'];f.save();os.utime(other,(time.time()-1800,)*2)
         with patch.dict(os.environ,self.env(self.root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
-            v.scan_library();plan=self.make({'artist':'Dax','all':True,'kind':'missed singles','operation':'singles_folder','move_singles':True})
+            self.post('/v7/settings',{'backup_mode':'full'})
+            v.scan_library();plan=self.make({'artist':'Dax','all':True,'kind':'missed singles','operation':'singles_folder','move_singles':True,'q':'Single Release'})
             self.assertEqual(plan['eligible'],1);self.assertEqual(plan['moves'],1)
             oldchmod=os.chmod
             with patch.object(os,'chmod',side_effect=self.chmod_restricted(oldchmod)):
                 self.assertEqual(self.apply(plan)['status'],'complete')
                 moved=self.root/'Dax'/'Singles'/'Single.flac';self.assertTrue(moved.exists());self.assertFalse(target.exists());self.assertTrue(other.exists())
-                self.assertEqual(FLAC(moved)['artist'],['Different credited artist']);self.assertEqual(FLAC(moved)['album'],['Singles'])
+                self.assertEqual(FLAC(moved)['artist'],['Dax']);self.assertEqual(FLAC(moved)['album'],['Singles'])
                 with m.db() as c:rid=c.execute('SELECT id FROM v7_repairs ORDER BY rowid DESC LIMIT 1').fetchone()[0]
                 record=v.obj('v7_repairs',rid);self.assertEqual(record['backup_mode'],'full');self.assertTrue(record['backup'])
                 v.undo_repair(rid,'owner');self.assertTrue(target.exists());self.assertFalse(moved.exists());self.assertEqual(FLAC(target)['artist'],['Different credited artist'])

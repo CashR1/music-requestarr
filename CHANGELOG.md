@@ -1,3 +1,13 @@
+# v0.7.8
+
+- Retire custom Requestarr album ID writes; detect and remove existing IDs and conflicting album/release identity fields on confirmed singles.
+- Normalize artist and album artist to the exact root artist folder, removing enabled artist aliases, artist IDs and contributor credits across FLAC, MP3, M4A and supported Ogg/Opus tags.
+- Separate contributor detection and automatic repair switches. Preserve canonical artist fields and recording identity.
+- Move confirmed one-file releases into Artist/Singles without overwriting files, renumbering tracks or touching protected incomplete albums. Preserve existing embedded art and embed a valid sidecar release cover before a move when necessary.
+- Consistent scoped bulk and group actions, selectable groups, CSV export, one-click routine repairs and actual move counts.
+- Read-only Lidarr path comparison for moved files, forced index refresh and obsolete queued repair cancellation on upgrade.
+- Test standard Singles grouping using Navidrome 0.65.0 without custom tags.
+
 # v0.7.7
 
 - Detect and repair split Singles identities independently of album tags and physical folders; preserve original release identifiers, recording identifiers, dates and track/disc numbers.

@@ -1,26 +1,30 @@
-# Upgrade from v0.7.6 to v0.7.7
+# Upgrade to v0.7.8 from v0.7.7
 
-1. Extract the ZIP over the existing repository, preserving .git. Commit, push, create v0.7.7 and wait for CI/GHCR publishing. Keep the existing TrueNAS YAML, /data volume, /music mount, UID, ACL, API keys and write settings. Change only the image:
+1. Finish or cancel existing repairs before upgrading. Extract this ZIP over the existing repository, preserving .git. Commit, push, create tag v0.7.8 and wait for CI/GHCR publishing. Keep the existing TrueNAS YAML, /data volume, /music mount, UID, ACL, API keys and write settings. Update only the image.
 
    ```yaml
-   image: ghcr.io/cashr1/music-requestarr:0.7.7
+   image: ghcr.io/cashr1/music-requestarr:0.7.8
    ```
 
-2. Wait for the app to start. Open Automatic Tagger > Library Fixes configuration. Enable Split Singles album identity, keep automatic folder moves **off** and disable Singles folder placement detection if you only want album grouping. Missing track title is off by default; configure the individual metadata checks and genre resolution switches.
-3. Run Preview scan once. The first upgraded scan rereads audio metadata to build the additional identity fields, even when unchanged. It does not edit files. Existing artist/album/genre metadata checks remain configurable. Existing library tracks are not automatically swept merely by upgrading.
-4. In Library Fixes > Missed singles, use Consolidate Singles album (no move) for a representative artist first. Confirm the write and check Job Queue. It writes REQUESTARR_ALBUMID to each confirmed single while preserving its original MusicBrainz IDs, dates, filenames and track/disc numbers. Check a normal album is unchanged. Then repeat the action for all matching artists.
-5. To make Navidrome use the new identity, back up its database, then merge the following into its existing navidrome.toml (do not replace the rest of the configuration):
+2. Stop the separate legacy Music Tagger if present. Pause other library writers, such as Lidarr rename/metadata operations and Soularr during the initial repair sweep. Requestarr cancels obsolete queued repair plans on its first maintenance startup. Existing history, connections, user data and library settings remain. The next scan rereads metadata with the new index schema, even for unchanged tracks. The upgrade does not automatically rewrite the entire existing collection.
+3. In Automatic Tagger, enable library checks for Singles album title, folder placement and conflicting identity. Enable artist and album artist normalization plus redundant aliases, artist IDs and contributor fields. Enable or disable detection and automatic repair independently. Confirm backup policy and music write access. Preview scan first.
+4. In Library Fixes > Missed singles, select a single artist with known standalone songs, such as Dogpark, then choose Repair Singles completely. Inspect the actual files and Job Queue. Confirm the existing track opens in the new Artist/Singles location and tags are exactly Album=Singles, Artist=the root folder, Album Artist=the root folder. There must be no Requestarr album ID or conflicting release album/group ID on those songs. Confirm a real multi-track album remains untouched. When satisfied, apply the same action to all matching artists.
+5. In Library Fixes > Metadata, run Normalize artist. Run Remove retired Requestarr IDs for any remaining old tags (including those on normal albums). Inspect the issue breakdowns first if you want to retain contributors for a particular library. Routine fixes queue immediately without another confirmation. Tag-only and move repairs without a permanent backup cannot be undone from Requestarr.
+6. Once the pilot and migration are complete, remove the stale custom tag alias and prefix from Navidrome. Back up the Navidrome database first. For your previous TOML configuration, change the existing lines to the standard grouping expression:
 
    ```toml
-   Tags.requestarr_albumid.Aliases = ['REQUESTARR_ALBUMID']
-   PID.Album = 'requestarr_albumid|musicbrainz_albumid|albumartistid,album,albumversion'
+   PID.Album = 'musicbrainz_albumid|albumartistid,album,albumversion'
    ```
 
-   This is the current Navidrome 0.65+ default album PID fallback with the new tag prepended. Preserve your exact existing fallback if different, including releasedate if your existing library uses it. Do not change PID.Track. Older Navidrome versions that do not support custom tags/PIDs must be upgraded to a compatible version. If using a per-library Album grouping override (including retained pre-0.65 defaults), prepend requestarr_albumid| to that exact custom specification in Settings > Libraries, or use the global setting if its fallback is identical. See https://navidrome.org/docs/usage/configuration/persistent-ids/ and https://navidrome.org/docs/usage/configuration/custom-tags/. Restart Navidrome after changing its TOML, and perform a full rescan if needed. Validate that the library uses the new expression before treating Requestarr's grouping repair as fully applied in Navidrome. Merging albums can consolidate album ratings/favourites; original files and track identifiers are retained.
-6. In Automatic Tagger > Genre distribution & corrections, review Resolve or clear all. It works across all matching pages and uses the per-track artist/album baseline before clearing unresolved nonempty invalid tags. With tag-only backup policy None these changes cannot be undone from Requestarr, though logs record the previous values. Disable Clear unresolved nonempty genres if you prefer review-only. Cleared tracks can be assigned a new approved genre in Missing genres. Enable Apply safe metadata rules automatically for newly imported files.
-7. For automatic normalization of additional artist tags, keep Normalize artist, Normalize album artist, Extra artist / album artist aliases, and Artist-specific MusicBrainz IDs enabled with their auto-fix switches. Use the existing library-wide Normalize artist action for older findings. Do not delete canonical Album Artist or original release IDs.
+   Remove the line starting with Tags.requestarr_albumid.Aliases. Do not change other configuration or PID.Track. If you had set a per-library grouping override, choose the global setting or remove the old prefix there as well. Restart Navidrome and run a full scan. This exact standard fallback was verified on Navidrome 0.65.0 with mixed date and format singles. Release IDs remain on real albums, which prevents distinct albums of the same title from merging. Track identity, playlist and rating preservation cannot be guaranteed when the music server reindexes changed albums and paths. Check your pilot before proceeding.
+7. In Automatic Tagger, view Singles folder moves and use Check Lidarr paths for each pilot artist. This is a read-only comparison, not a Lidarr import or retag. A moved file still recorded at the old release path can become missing in Lidarr. Review Lidarr's track records and rescan/reconcile them as appropriate before restarting acquisition. Lidarr tracks individual releases, so its original release-oriented layout can conflict with a consolidated Singles folder.
+8. Verify Navidrome artist and album views, then enable the automatic tagger's new-file rules. You can keep manual or scheduled full scans independently disabled. No permanent backup is made under backup policy None, but a temporary verified copy is always used. Quarantine still requires a reversible original-file backup.
 
-No separate Music Tagger is required. No track renumbering is added. Optional physical file moves can disrupt Lidarr tracking; do not enable them unless you intend to reorganize the library and have checked how Lidarr tracks the affected release. Use the tag-only method in this upgrade.
+See [v0.7.8 features and limits](FEATURES-v0.7.8.md).
+
+## Older release history (not current upgrade instructions)
+
+The instructions below are historical only. Do not follow any older guidance about creating a private Requestarr album ID.
 
 ---
 

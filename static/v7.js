@@ -61,14 +61,9 @@ function v73Confirm(title,body,action='Continue'){
     d.addEventListener('close',()=>resolve(accepted),{once:true});
   });
 }
-function v73BackupNote(mode){return mode==='none'?'No permanent file backup for tag-only edits. These changes cannot be undone from Requestarr.':mode==='metadata'?'FLAC comment backups; other formats use full-file backups.':'Full-file backups enabled.'}
-function v73PlanDialog(plan){
-  const isFix=plan.action==='fix';
-  return v73Confirm(isFix?'Confirm library repair':'Confirm dismissal',
-    E('div',{class:'v73-confirm'},
-      E('div',{class:'v6-metrics'},v6Stat(isFix?'Files to change':'Issues to dismiss',plan.eligible.toLocaleString()),v6Stat('Left unchanged',plan.skipped.toLocaleString()),isFix?v6Stat('Move to Singles',plan.moves):null,isFix&&plan.cleared_genres?v6Stat('Clear genre',plan.cleared_genres):null,isFix&&plan.single_groups?v6Stat('Group Singles',plan.single_groups):null),
-      isFix?E('div',{class:'v73-confirm-detail'},text('strong',plan.scope_edit?'Apply the selected tags to every eligible file in this group.':'Apply displayed corrections to the selected findings.'),text('p',(plan.no_backups||0)+' without backup · '+(plan.metadata_backups||0)+' metadata backups · '+(plan.full_backups||0)+' full backups','meta'),plan.backup_bytes?text('p','Estimated backup storage: '+v7Size(plan.backup_bytes)+' · '+v7Size(plan.backup_free)+' available','meta'):null,plan.no_backups?msg('Files without backups cannot be undone. An atomic temporary copy is still used to protect against failed writes.'):null,plan.cleared_genres?msg('Unresolved genre tags will be cleared; you can set approved genres later.'):null,plan.moves?msg('Folder moves can disrupt Lidarr file tracking. Prefer album grouping without moving; verify the release and Lidarr before opting in.'):null):msg('Dismissed findings can be restored. No audio files change.'),
-      isFix&&plan.sample?.length?E('details',{},text('summary','Sample changes'),...plan.sample.map(p=>E('div',{class:'v71-log'},text('strong',p.path,'v7-path'),text('p',Object.entries(p.changes||{}).map(([k,x])=>k+': '+x).concat((p.clear||[]).map(k=>'Clear '+k),(p.remove||[]).map(k=>'Remove '+k),Object.entries(p.raw_edits||{}).map(([k,x])=>'Raw '+k+': '+(x||'(clear)'))).join(' · '),'meta')))):null),isFix?'Apply fixes':'Dismiss issues');
+function v73BackupNote(mode){return mode==='none'?'No permanent backup for routine repairs. These changes cannot be undone from Requestarr.':mode==='metadata'?'FLAC comment backups; other formats use full-file backups.':'Full-file backups enabled.'}
+function v78PlanSummary(plan){
+  return E('div',{class:'v78-plan-summary'},text('strong',plan.eligible.toLocaleString()+' '+(plan.action==='dismiss'?'issues':'files')+' queued'),text('p',plan.skipped.toLocaleString()+' left for review · '+(plan.moves||0)+' moves · '+(plan.cleared_genres||0)+' genres cleared','meta'),plan.action==='fix'?text('p',v73BackupNote(plan.backup_mode),'help'):null,btn('View Job Queue',()=>show('jobs')));
 }
 async function v74Report(host,conf,refreshSettings){
   let offset=0,kind='all',seq=0,delay,loading=false,lastData='',lastJobs='',data=null;
@@ -110,16 +105,16 @@ async function v7Tagger(){
     const controls={};const toggle=(k,label)=>{const n=E('input',{type:'checkbox',checked:s[k],'aria-label':label});controls[k]=n;return n};
     const group=(title,keys)=>v6Panel(title,...keys.map(k=>{const [n,r]=v7Switch(k,s);controls[k]=n;return r}));
     const rows=[
-      ['genre','Normalize genres','autofix_genre'],['missing_genre','Missing genres','autofix_missing_genre'],['album_genre_consistency','Inconsistent album genres',null],['title_cleanup','Trim track titles','autofix_title_cleanup'],['singles','Missed singles (master)',null],['singles_metadata','Singles album tag','auto_singles'],['singles_identity','Split Singles album identity','autofix_singles_identity'],['singles_folder','Singles folder placement','auto_single_move'],['duplicates','Duplicates',null],['quality','Low-quality audio',null],['missing_art','Missing artwork',null],['corrupt','Corrupted audio',null]];
-    const metaRows=[['artist','Normalize artist','autofix_artist'],['albumartist','Normalize album artist','autofix_albumartist'],['extra_fields','Extra artist / album artist aliases','autofix_extra_fields'],['remove_mbid','Artist-specific MusicBrainz IDs','autofix_remove_mbid'],['title_cleanup','Trim track titles','autofix_title_cleanup'],['missing_title','Missing track title',null],['missing_album','Missing album name',null]];
+      ['genre','Normalize genres','autofix_genre'],['missing_genre','Missing genres','autofix_missing_genre'],['album_genre_consistency','Inconsistent album genres',null],['title_cleanup','Trim track titles','autofix_title_cleanup'],['singles','Missed singles (master)',null],['singles_metadata','Singles album tag','auto_singles'],['singles_identity','Conflicting Singles album IDs / metadata','autofix_singles_identity'],['singles_folder','Singles folder placement','auto_single_move'],['duplicates','Duplicates',null],['quality','Low-quality audio',null],['missing_art','Missing artwork',null],['corrupt','Corrupted audio',null]];
+    const metaRows=[['artist','Normalize artist','autofix_artist'],['albumartist','Normalize album artist','autofix_albumartist'],['extra_fields','Extra artist / album artist aliases','autofix_extra_fields'],['remove_mbid','Artist-specific MusicBrainz IDs','autofix_remove_mbid'],['remove_composer','Composer credits','autofix_remove_composer'],['remove_performer','Performer / musician credits','autofix_remove_performer'],['remove_producer','Producer credits','autofix_remove_producer'],['remove_remixer','Remixer / mixer credits','autofix_remove_remixer'],['remove_conductor','Conductor credits','autofix_remove_conductor'],['remove_writer','Writer / lyricist credits','autofix_remove_writer'],['remove_credits','Other contributor credits','autofix_remove_credits'],['cleanup_requestarr_id','Retired Requestarr album IDs','autofix_cleanup_requestarr_id'],['title_cleanup','Trim track titles','autofix_title_cleanup'],['missing_title','Missing track title',null],['missing_album','Missing album name',null]];
     const ruleGrid=(items)=>E('div',{class:'v73-rule-grid'},text('strong','Issue'),text('strong','Detect'),text('strong','Auto-fix'),...items.flatMap(([k,label,auto])=>{const detect=toggle(k,label),fix=auto?toggle(auto,'Auto-fix '+label):null;if(fix){fix.disabled=!detect.checked;detect.onchange=()=>{fix.disabled=!detect.checked;if(!detect.checked)fix.checked=false}}return [text('span',label),detect,fix||text('span','Review','meta')]}));
     const matrix=v6Panel('Library Fixes configuration',text('p','Detect controls which issues appear. Auto-fix permits edits only when automatic writes are enabled.','help'),ruleGrid(rows.filter(([k])=>k!=='title_cleanup')),E('details',{open:true},text('summary','Metadata issue settings'),ruleGrid(metaRows)));
     const workers=E('input',{type:'number',min:1,max:4,value:s.repair_workers,'aria-label':'Concurrent repair workers'}),learnDefault=toggle('learn_genre_corrections','Remember confirmed genre combinations by default');
     const interval=E('input',{type:'number',min:5,max:1440,value:s.interval_minutes}),settle=E('input',{type:'number',min:10,max:1440,value:s.settle_minutes}),min=E('input',{type:'number',min:32,max:320,value:s.min_bitrate}),fullHours=E('input',{type:'number',min:1,max:720,value:s.full_scan_hours});
     const start=E('input',{type:'number',min:0,max:23,value:s.repair_start_hour}),end=E('input',{type:'number',min:0,max:23,value:s.repair_end_hour});
-    const backup=choice('Backup policy',[['none','None for tag-only repairs'],['metadata','Metadata-only for FLAC (full for others)'],['full','Complete file backups']],s.backup_mode);
+    const backup=choice('Backup policy',[['none','None for routine repairs'],['metadata','Metadata-only for FLAC (full for others)'],['full','Complete file backups']],s.backup_mode);
     const genre=E('textarea',{rows:10,'aria-label':'Approved genres'},s.genres.join('\n')),mapping=E('textarea',{rows:12,'aria-label':'Genre mappings',spellcheck:false},Object.entries(s.mappings).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+' = '+v).join('\n'));
-    const status=E('div',{},skeleton()),stats=E('div',{},skeleton()),report=E('section',{class:'panel'},skeleton()),activity=E('section',{class:'panel',id:'tagger-activity'},skeleton());
+    const status=E('div',{},skeleton()),stats=E('div',{},skeleton()),report=E('section',{class:'panel'},skeleton()),activity=E('section',{class:'panel',id:'tagger-activity'},skeleton()),moveReview=E('div',{});
     let genreBaseline=genre.value,mappingBaseline=mapping.value,reportUI;
     const learnedBox=E('div',{});
     function renderLearned(){const rules=Object.entries(s.genre_combinations||{});clear(learnedBox,text('p',rules.length+' learned exact combinations. These take precedence over default genre aliases.','meta'),...rules.slice(0,100).map(([key,target])=>E('div',{class:'v6-line'},text('span',JSON.parse(key).join(' + ')+' → '+target,'v7-path'),btn('Forget',e=>busy(e.currentTarget,async()=>{const d=await api('/v76/forget-combination',{key});s.genre_combinations=d.genre_combinations;renderLearned();reportUI?.reload()})))),rules.length>100?msg('Showing first 100 learned rules. Full rules are included in configuration export.'):null)}
@@ -136,21 +131,26 @@ async function v7Tagger(){
     const provider=group('Genre intelligence',['genre_from_artist']);
     const libraryCheck=toggle('genre_from_library','Infer from local album and artist tags'),enrichCheck=toggle('genre_enrichment','Refresh external genre cache in background'),stripCheck=toggle('genre_strip_unresolved','Clear unresolved genres'),contextCheck=toggle('genre_auto_context','Automatically apply strong local genre suggestions');
     provider.append(E('label',{class:'v7-switch'},text('span','Remember confirmed genre combinations by default'),learnDefault),E('label',{class:'v7-switch'},text('span','Infer from local album and artist tags'),libraryCheck),E('label',{class:'v7-switch'},text('span','Refresh external genre cache in background'),enrichCheck),E('label',{class:'v7-switch'},text('span','Automatically apply strong local or specific genre suggestions'),contextCheck),E('label',{class:'v7-switch'},text('span','Clear unresolved nonempty genres for later review'),stripCheck),text('p','Learned choices and approved mappings take priority; clear only when no reliable genre can be found. Cleared tracks appear under Missing genres if enabled. Existing manual genre choices are protected.','help'));
-    async function scan(full,apply){if(apply&&!await v73Confirm('Run automatic fixes',msg(v73BackupNote(backup.value)+' This manual job may process existing files, not just new imports.'),'Run fixes'))return;await api('/v7/scan',{full,apply,only:task.value});toast('Maintenance job queued');await loadStatus()}
+    async function scan(full,apply){await api('/v7/scan',{full,apply,only:task.value});toast('Maintenance job queued');await loadStatus()}
     async function loadStatus(){try{const d=await api('/v7/status');if(view==='tagger')clear(status,v7Progress(d))}catch(e){clear(status,msg(e.message,true))}}
     async function loadStats(){try{const d=await api('/v73/stats');if(view!=='tagger')return;clear(stats,v6Panel('Library health & tagging statistics',E('div',{class:'v6-metrics'},v6Stat('Library health',d.score==null?'Not scanned':d.score+'%'),v6Stat('Clean indexed files',d.clean.toLocaleString()),v6Stat('Files with visible issues',d.affected.toLocaleString()),v6Stat('Completed repairs',d.repairs.toLocaleString()),v6Stat('Genre corrections',d.genres_corrected.toLocaleString()),v6Stat('Singles moved',d.singles_moved.toLocaleString()),v6Stat('Automatic repairs',d.automatic.toLocaleString()),v6Stat('Pending new-file edits',d.pending_auto.toLocaleString())),text('p','Health = indexed files with no active enabled findings. Dismissals and disabled checks are excluded; this is not an audio integrity score.','help'),text('p','Last full scan: '+(d.last_full?v6Time(d.last_full):'Never')+' · Repair window '+(d.window_open?'open':'closed'),'meta'),btn('Refresh statistics',loadStats)))}catch(e){clear(stats,msg(e.message,true))}}
     const imp=E('input',{type:'file',accept:'application/json,.json','aria-label':'Import configuration'});
     clear(main,v6Heading('Automatic Tagger','Incremental library maintenance, genre rules and scan schedules.'),E('div',{class:'actions v7-sticky-actions'},save,btn('Preview scan',e=>busy(e.currentTarget,()=>scan(false,false))),btn('Full scan',e=>busy(e.currentTarget,()=>scan(true,false))),btn('Run automatic fixes',e=>busy(e.currentTarget,()=>scan(false,true)),'danger'),task,btn('Library Fixes',()=>show('fixes')),btn('Tagger Activity',()=>show('tagactivity')),btn('Job Queue',()=>show('jobs'))),status,stats,
-      E('div',{class:'v7-config-grid'},engine,matrix,provider,v6Panel('Singles album grouping',text('p','A dedicated Requestarr album identity groups standalone singles without erasing MusicBrainz release IDs, dates or track numbers. Apply the one-time Navidrome configuration below. Folder moves are independent and off by default for automatic repairs.','help'),E('details',{},text('summary','Navidrome configuration'),text('p','Merge these keys into navidrome.toml; do not replace your existing settings. If a library has a custom Album PID override, prepend requestarr_albumid there instead. After a database backup, rescan.','help'),E('pre',{class:'v7-path'},"Tags.requestarr_albumid.Aliases = ['REQUESTARR_ALBUMID']\nPID.Album = 'requestarr_albumid|musicbrainz_albumid|albumartistid,album,albumversion'"),text('p','Keep your existing fallback PID fields, including releasedate if currently configured. Requestarr cannot change Navidrome settings automatically.','help'))),v6Panel('Scan scheduling & backups',
+      E('div',{class:'v7-config-grid'},engine,matrix,provider,v6Panel('Singles migration & grouping',text('p','Standard Artist, Album Artist and Album tags plus Artist/Singles folder placement. Conflicting album IDs and retired Requestarr IDs are removed from confirmed Singles; recording IDs, dates and track numbers stay intact.','help'),text('p','Preview scan, then Library Fixes → Missed singles → Repair Singles completely. Follow with Metadata → Remove retired Requestarr IDs. No new custom ID is written.','help'),E('details',{},text('summary','Navidrome configuration after migration'),text('p','After the jobs succeed and you review remaining findings, remove Tags.requestarr_albumid.Aliases and restore the following Album PID. Restart Navidrome and run a full scan. Do not change Track identity.','help'),E('pre',{class:'v7-path'},"PID.Album = 'musicbrainz_albumid|albumartistid,album,albumversion'"),text('p','Check that the library uses the global setting and that Lidarr still recognizes moved releases. The old source and destination paths are recorded in repair history.','help'))),v6Panel('Scan scheduling & backups',
         E('label',{class:'v7-switch'},text('span','Schedule full scans (reread all metadata)'),fullToggle),E('label',{class:'field'},'Full scan interval (hours)',fullHours),E('label',{class:'field'},'Incremental verification interval (minutes)',interval),
         E('label',{class:'field'},'File settle time (minutes)',settle),E('label',{class:'field'},'Minimum lossy bitrate (kbps)',min),
         E('label',{class:'v7-switch'},text('span','Restrict automatic repair hours'),windowToggle),E('div',{class:'formgrid'},E('label',{class:'field'},'Start hour (server time)',start),E('label',{class:'field'},'End hour (server time)',end)),
-        E('label',{class:'field'},'Concurrent bulk repair workers (1–4)',workers),E('label',{class:'field'},'Backup policy for tag-only repairs',backup),text('p','No backup means no undo. Moves and duplicate quarantine keep full backups. New files are checked about every minute; scheduled full scans are independent.','help')),art),
+        E('label',{class:'field'},'Concurrent bulk repair workers (1–4)',workers),E('label',{class:'field'},'Backup policy for routine repairs',backup),text('p','No backup means no undo for routine moves or tag edits. Duplicate quarantine retains a full backup. New files are checked about every minute; scheduled full scans are independent.','help')),art),
       v6Panel('Genre Manager',text('p',Object.keys(s.mappings).length.toLocaleString()+' editable mappings. Approved genres remain your controlled vocabulary.','help'),E('details',{},text('summary','Edit approved genres and mappings'),E('div',{class:'v7-config-grid'},E('label',{class:'field'},'Approved genres',genre),E('label',{class:'field'},'Automatic mappings (source = genre)',mapping)),btn('Save genre rules',()=>save.click())),E('details',{},text('summary','Learned genre combinations'),learnedBox)),
       report,
       v6Panel('Configuration backup',E('div',{class:'actions'},E('a',{href:'/api/v7/config-export',class:'button-link',download:'requestarr-settings.json'},'Export configuration'),btn('Create full database backup',e=>busy(e.currentTarget,async()=>{const d=await api('/v5/backup',{});toast('Database backup saved: '+d.file)})),imp,btn('Restore configuration',e=>busy(e.currentTarget,async()=>{if(!imp.files[0])throw Error('Select an exported JSON file');if(imp.files[0].size>512*1024)throw Error('Configuration file too large');if(!await v73Confirm('Restore configuration',msg('Automatic repairs will be disabled.')))return;await api('/v7/config-import',{...JSON.parse(await imp.files[0].text()),confirm:true});toast('Configuration restored');v7Tagger()}))),msg('Database backups include private credentials. The exported settings JSON does not.')),
       E('div',{class:'actions'},btn('Request Navidrome rescan',e=>busy(e.currentTarget,async()=>{await api('/v7/rescan',{});toast('Navidrome scan requested')}))));
-    main.append(activity);
+    main.append(v6Panel('Lidarr moved file review',text('p','Physical grouping can change paths tracked by Lidarr. Requestarr verifies the queue before publishing moves and logs exact paths. This check is read-only and does not unmonitor or search for music.','help'),btn('Load moved files',e=>busy(e.currentTarget,async()=>{
+      const d=await api('/v78/moved-files');
+      const pick=choice('Artist folder',[['','Choose artist folder'],...Object.entries(d.artists).map(([a,n])=>[a,a+' · '+n+' moves'])],'');
+      const result=E('div',{});clear(moveReview,text('p',d.total.toLocaleString()+' recorded moves','meta'),pick,btn('Check artist paths in Lidarr',ev=>busy(ev.currentTarget,async()=>{if(!pick.value)throw Error('Choose artist folder.');const r=await api('/v78/check-lidarr-moves',{artist:pick.value});clear(result,msg(r.message),r.status==='checked'?E('div',{class:'v6-metrics'},v6Stat('Recognized',r.recognized),v6Stat('Old path',r.old_path),v6Stat('Unmatched',r.unmatched)):null)})),result,E('details',{},text('summary','Recent old and new paths'),...d.rows.slice(0,100).map(r=>E('div',{class:'v71-log'},text('p',r.path,'v7-path'),text('p','→ '+r.destination,'v7-path'),text('small',r.status,'meta')))));
+    })),moveReview),activity);
+
     async function refreshSettings(){
       if(!activity.isConnected)return;
       const fresh=await api('/v7/settings');
@@ -187,7 +187,7 @@ async function v7Edit(path,issue,host,done){
     const actions=E('div',{class:'actions'},v7Action('Preview changes',async()=>{
       const changes={};for(const k of keys)if(fields[k].value&&(fields[k].value!==f.tags[k] || k==='genre'&&JSON.stringify(f.values?.genre)!==JSON.stringify([fields[k].value])))changes[k]=fields[k].value;
       const p=await api('/v7/preview',{path,signature:f.signature,changes,remove:remove.checked?f.extra:[],move:move.checked,single_group:singleGroup.checked,learn_genre:learn.checked});
-      clear(result,text('h3','Review proposed changes'),v6Table(['Tag','Before','After'],Object.entries(p.changes).map(([k,val])=>[k,p.current[k]||'—',val])),p.single_group?text('p','Shared Singles album identity will be applied; original release IDs are preserved.','meta'):null,p.remove.length?text('p','Remove: '+p.remove.join(', '),'meta'):null,text('p','Destination: '+p.destination,'v7-path'),msg(v73BackupNote(p.move?'full':s.backup_mode)+' Enabled import protection blocks edits during an active import.'),btn('Queue repair',e=>busy(e.currentTarget,async()=>{if(!await v73Confirm('Apply reviewed file changes',msg(v73BackupNote(p.move?'full':s.backup_mode)),'Apply changes'))return;await api('/v7/repair',{confirm:true,items:[p]});toast('Repair queued. Check Job Queue for the result.');clear(result,msg('Queued for repair.'));done?.()}),'primary',!can));result.scrollIntoView({block:'nearest'});
+      clear(result,text('h3','Review proposed changes'),v6Table(['Tag','Before','After'],Object.entries(p.changes).map(([k,val])=>[k,p.current[k]||'—',val])),p.single_group?text('p','Standard Singles grouping will remove conflicting album IDs and retired Requestarr IDs.','meta'):null,p.remove.length?text('p','Remove: '+p.remove.join(', '),'meta'):null,text('p','Destination: '+p.destination,'v7-path'),msg(v73BackupNote(p.move?'full':s.backup_mode)+' Enabled import protection blocks edits during an active import.'),btn('Queue repair',e=>busy(e.currentTarget,async()=>{if(!await v73Confirm('Apply reviewed file changes',msg(v73BackupNote(p.move?'full':s.backup_mode)),'Apply changes'))return;await api('/v7/repair',{confirm:true,items:[p]});toast('Repair queued. Check Job Queue for the result.');clear(result,msg('Queued for repair.'));done?.()}),'primary',!can));result.scrollIntoView({block:'nearest'});
     }));
     const quality=E('div',{class:'v6-metrics'},v6Stat('Format',f.format),v6Stat('Bitrate',f.lossless?'Lossless':f.bitrate+' kbps'),v6Stat('Sample rate',f.sample_rate?Math.round(f.sample_rate/100)/10+' kHz':'Unknown'),v6Stat('Size',v7Size(f.size)));
     clear(host,text('h2','Review file'),text('p',path,'v7-path'),issue?msg(issue.detail):null,quality,
@@ -212,39 +212,74 @@ function v7Duplicate(issue,f,can,done){
     btn('Compare fingerprints',e=>busy(e.currentTarget,async()=>{validate();const d=await api('/v7/duplicates/compare',{path:remove.value,keep:keep.value});clear(comparison,msg((d.identical_file?'Exact file match. ':d.fingerprint_similarity!=null?'Acoustic similarity '+d.fingerprint_similarity+'%. ':'')+d.note))}),'',candidates.length<2),comparison,
     btn('Quarantine selected file',e=>busy(e.currentTarget,async()=>{validate();if(!confirm('Keep '+keep.value+' and quarantine '+remove.value+' into reversible backup?'))return;const [peer,target]=await Promise.all([api('/v7/file?path='+encodeURIComponent(keep.value)),api('/v7/file?path='+encodeURIComponent(remove.value))]);await api('/v7/quarantine',{path:target.path,signature:target.signature,keep:peer.path,keep_signature:peer.signature,confirm:true});toast('Quarantine queued');done?.()}),'danger',!can||candidates.length<2))
 }
+const v78GenreKinds=['incorrect genres','missing genres','inconsistent genres'];
+function v78Actions(kinds,{group=false}={}){
+  const has=k=>kinds.includes(k),genre=kinds.some(k=>v78GenreKinds.includes(k)),meta=has('metadata'),single=has('missed singles'),review=kinds.some(k=>['duplicates','low quality','missing artwork','corrupted audio'].includes(k));
+  const options=[['','Apply safe suggestions']];
+  if(genre)options.push(['genre_auto','Consolidate genres automatically'],['genre_artist','Use strong approved artist genre'],['genre','Choose approved genre'],['genre_clear','Clear unresolved genres']);
+  if(single)options.push(['singles_both','Repair Singles completely'],['singles_tags','Repair Singles metadata only'],['singles_folder','Move one-file releases into Singles'],['singles_ids','Remove conflicting Singles identifiers']);
+  if(meta)options.push(['metadata_normalize','Normalize artist'],['metadata_cleanup','Remove extra artist tags and IDs'],['metadata_credits','Remove contributor credits'],['metadata_custom','Remove retired Requestarr IDs']);
+  if(review)options.push(['review','Review affected files'],['export','Export matching findings (CSV)']);
+  options.push(['edit','Advanced metadata editor'],['select','Select all in scope'],['dismiss','Dismiss issues']);
+  return options;
+}
 async function v7Fixes(){
   const status=E('div',{},skeleton()),metrics=E('div',{},skeleton()),list=E('div',{},skeleton()),toolbar=E('div',{class:'v72-toolbar'}),scanOptions=E('div',{}),filter=E('input',{type:'search',placeholder:'Filter by artist, folder or file','aria-label':'Filter issues'});
-  let kind='',artist='',album='',groups=[],groupTotal=0,limit=40,offset=0,serial=0,last=null,rows=[],selected=new Set(),excluded=new Set(),allSelected=false,total=0,conf=null,pending=new Map(),loading=false,lastJobs='',openGroups=new Set();
+  let kind='',artist='',album='',groups=[],groupTotal=0,limit=40,offset=0,serial=0,last=null,rows=[],selected=new Set(),excluded=new Set(),allSelected=false,total=0,conf=null,pending=new Map(),loading=false,lastJobs='',openGroups=new Set(),groupIds=new Map();
   const genre=choice('Genre for unresolved selected issues',[['','Use configured genre resolution policy']],'');
   const globalAction=choice('Bulk repair action',[['','Apply safe suggestions'],['metadata_normalize','Normalize artist'],['genre','Choose approved genre'],['singles_folder','Move already-tagged Singles'],['singles_tags','Consolidate Singles album (no move)'],['singles_both','Fix Singles folder and tags']],'');
   const scopeNav=E('div',{class:'v73-breadcrumb'}),learn=E('input',{type:'checkbox',checked:false,'aria-label':'Learn selected genre mappings'});
-  const move=E('input',{type:'checkbox',checked:false,'aria-label':'Consolidate selected singles'});
+  const move=E('input',{type:'checkbox',checked:true,'aria-label':'Consolidate selected singles'}),repairNotice=E('div',{class:'v78-repair-notice'});
   const count=()=>allSelected?Math.max(0,total-excluded.size):selected.size;
   const checked=id=>allSelected?!excluded.has(id):selected.has(id);
-  const reset=()=>{selected.clear();excluded.clear();allSelected=false};
-  function change(id,yes){if(allSelected){if(yes)excluded.delete(id);else excluded.add(id)}else{if(yes)selected.add(id);else selected.delete(id)}updateToolbar()}
+  const reset=()=>{selected.clear();excluded.clear();allSelected=false;groupIds.clear()};
+  function change(id,yes,refresh=true){if(allSelected){if(yes)excluded.delete(id);else excluded.add(id)}else{if(yes)selected.add(id);else selected.delete(id)}if(refresh)updateToolbar()}
+  async function selectGroups(paths,yes){const d=await api('/v78/page-ids',{kind,q:filter.value,artist,album,groups:paths});const next=new Set(allSelected?excluded:selected);for(const id of d.ids){if(pending.has(id))continue;if(yes!==allSelected)next.add(id);else next.delete(id)}if(next.size>10000)throw Error('Selection exceeds 10,000 findings. Use Select all matching or narrow your filter.');for(const [key,ids] of Object.entries(d.groups))groupIds.set(key,ids);for(const id of d.ids)if(!pending.has(id))change(id,yes,false);renderRows();updateToolbar()}
   function selection(){return {kind,q:filter.value,artist,album,all:allSelected,ids:[...selected],exclude:[...excluded],move_singles:move.checked,genre:genre.value,learn_genre:learn.checked}}
   async function submit(payload,action,bulk=false,affected=[]){
     const plan=await api('/v72/plan',{...payload,action,fast:true});
     if(!plan.id){toast('No safe changes available. Choose an approved genre or edit the file details.');return}
-    if(bulk&&!await v73PlanDialog(plan))return;
     const j=await api('/v72/apply',{id:plan.id,confirm:true});
+    clear(repairNotice,v78PlanSummary(plan));
     for(const id of affected)pending.set(id,j.id);
     toast((action==='fix'?'Repair':'Dismissal')+' queued for '+plan.eligible+' '+(action==='fix'?'file(s)':'issue(s)')+(plan.skipped?' · '+plan.skipped+' left for review':''));
     if(bulk)reset();await load();
   }
-  function globalPayload(all=false){const operation=globalAction.value;if(operation==='genre'&&!genre.value)throw Error('Choose an approved genre.');return {...selection(),operation,...(all?{all:true,ids:[],exclude:[]}:{}),...(operation.startsWith('singles_')?{move_singles:operation!=='singles_tags'}:{})}}
-  const fix=btn('Fix selected',e=>busy(e.currentTarget,()=>submit(globalPayload(),'fix',true,rows.filter(r=>checked(r.id)).map(r=>r.id))),'primary',true);
-  const fixAll=btn('Apply to all matching artists',e=>busy(e.currentTarget,()=>submit(globalPayload(true),'fix',true)),'primary',true);
+  function globalPayload(all=false){const operation=globalAction.value;if(operation==='genre'&&!genre.value)throw Error('Choose an approved genre.');return {...selection(),operation,...(all?{all:true,ids:[],exclude:[]}:{}),...(operation.startsWith('singles_')?{move_singles:['singles_folder','singles_both'].includes(operation)}:{})}}
+  async function exportFindings(payload){
+    const r=await api('/v78/export-findings',payload);
+    const url=URL.createObjectURL(new Blob([r.csv],{type:'text/csv;charset=utf-8'}));const a=E('a',{href:url,download:'library-findings.csv'});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  async function bulkEdit(payload){
+    const fields={genre:choice('Approved genre',[['','Keep existing'],...conf.genres],''),artist:E('input',{placeholder:'Keep existing'}),albumartist:E('input',{placeholder:'Keep existing'}),album:E('input',{placeholder:'Keep existing'})};
+    const host=E('div',{},text('p','Edit selected affected files only. Blank fields remain unchanged.','help'),...Object.entries(fields).map(([k,f])=>E('label',{class:'field'},k==='albumartist'?'Album artist':k,f)));
+    const dialog=v5Dialog('Advanced metadata editor',host,btn('Apply edits',e=>busy(e.currentTarget,async()=>{
+      const changes=Object.fromEntries(Object.entries(fields).filter(([k,f])=>f.value.trim()).map(([k,f])=>[k,f.value.trim()]));
+      if(!Object.keys(changes).length)throw Error('Choose at least one changed field.');
+      dialog.close();await submit({...payload,operation:'bulk_edit',changes},'fix',true);
+    }),'primary'));
+  }
+  async function applyGlobal(all=false){
+    const payload=globalPayload(all),op=payload.operation;
+    if(op==='dismiss')return submit({...payload,operation:''},'dismiss',true);
+    if(op==='select'){allSelected=true;selected.clear();excluded.clear();renderRows();updateToolbar();return}
+    if(op==='review'){list.scrollIntoView({block:'start'});return}
+    if(op==='export')return exportFindings(payload);
+    if(op==='edit')return bulkEdit(payload);
+    if(!conf.write_enabled)throw Error('Music library writes are disabled.');
+    return submit(payload,'fix',true,rows.filter(r=>checked(r.id)).map(r=>r.id));
+  }
+  const fix=btn('Fix selected',e=>busy(e.currentTarget,()=>applyGlobal(false)),'primary',true);
+  const fixAll=btn('Apply to all matching artists',e=>busy(e.currentTarget,()=>applyGlobal(true)),'primary',true);
   globalAction.onchange=()=>{updateToolbar()};
 
   const dismiss=btn('Dismiss selected',e=>busy(e.currentTarget,()=>submit(selection(),'dismiss',true,rows.filter(r=>checked(r.id)).map(r=>r.id))),'',true);
   const all=btn('Select all matching',()=>{allSelected=true;selected.clear();excluded.clear();renderRows();updateToolbar()});
-  const page=btn('Select page',()=>{for(const r of rows)if(!pending.has(r.id))change(r.id,true);renderRows()});
+  const page=btn('Select page',e=>busy(e.currentTarget,async()=>{if(!rows.length)return selectGroups(groups.map(g=>g.path),true);if(!allSelected&&new Set([...selected,...rows.map(r=>r.id)]).size>10000)throw Error('Selection exceeds 10,000 findings. Use Select all matching.');for(const r of rows)if(!pending.has(r.id))change(r.id,true,false);renderRows();updateToolbar()}));
   move.onchange=()=>renderRows();
   const none=btn('Clear selection',()=>{reset();renderRows();updateToolbar()});
   const selectedText=text('strong','0 selected','v72-selected-count');
-  function updateToolbar(){const n=count();selectedText.textContent=n.toLocaleString()+' selected'+(allSelected?' across all matching pages':'');const reviewOnly=['duplicates','missing artwork','corrupted audio','low quality'].includes(kind);fix.disabled=!n||!conf?.write_enabled||reviewOnly;fixAll.disabled=!total||!conf?.write_enabled||reviewOnly;fixAll.textContent='Apply to all matching '+(album?'songs':artist?'albums':'artists');dismiss.disabled=!n;all.disabled=!total;all.textContent='Select all matching ('+total.toLocaleString()+')';page.disabled=!rows.length;none.disabled=!n;}
+  function updateToolbar(){const n=count(),op=globalAction.value;selectedText.textContent=n.toLocaleString()+' selected'+(allSelected?' across all matching pages':'');const readOnlyAction=['review','export','select','dismiss'].includes(op);const reviewOnly=['duplicates','missing artwork','corrupted audio','low quality'].includes(kind)&&!op;fix.disabled=!n||(!conf?.write_enabled&&!readOnlyAction)||reviewOnly;fixAll.disabled=!total||(!conf?.write_enabled&&!readOnlyAction)||reviewOnly;fix.textContent=op==='dismiss'?'Dismiss selected':op==='export'?'Export selected':'Apply to selected';fixAll.textContent='Apply to all matching '+(album?'songs':artist?'albums':'artists');dismiss.disabled=!n;all.disabled=!total;all.textContent='Select all matching ('+total.toLocaleString()+')';page.disabled=!rows.length&&!groups.length;none.disabled=!n;}
   function renderOptions(){
     if(!conf)return;
     clear(scanOptions,E('div',{class:'v73-config-note'},text('span',v73BackupNote(conf.backup_mode),'help'),btn('Configure Library Fixes',()=>show('tagger'))));
@@ -255,7 +290,7 @@ async function v7Fixes(){
       artist:E('input',{placeholder:'Keep existing artist','aria-label':'Group artist'}),albumartist:E('input',{placeholder:'Keep existing album artist','aria-label':'Group album artist'})};
     if(b)fields.album=E('input',{placeholder:'Keep existing album title','aria-label':'Group album title'});
     const host=E('div',{},text('p',b||a,'v7-path'),msg('Applies chosen tags to every indexed audio file in this exact folder group, including files without issues. Blank fields remain unchanged.'),...Object.entries(fields).map(([k,field])=>E('label',{class:'field'},k==='albumartist'?'Album artist':k[0].toUpperCase()+k.slice(1),field)));
-    const dialog=v5Dialog('Edit group metadata',host,btn('Preview group edits',e=>busy(e.currentTarget,async()=>{
+    const dialog=v5Dialog('Edit group metadata',host,btn('Apply group edits',e=>busy(e.currentTarget,async()=>{
       const changes=Object.fromEntries(Object.entries(fields).filter(([k,field])=>field.value.trim()).map(([k,field])=>[k,field.value.trim()]));
       if(!Object.keys(changes).length)throw Error('Choose at least one changed tag.');
       const payload={action:'fix',scope_edit:true,artist:a,album:b,changes};
@@ -277,7 +312,7 @@ async function v7Fixes(){
         !source?E('div',{class:'v75-genre-values'},...d.genres.slice(0,8).map(x=>text('p',x.label+' · '+x.tracks+' tracks','meta'))):null,
         E('label',{class:'field'},'Corrected genre',target),!source?E('label',{class:'v7-switch'},text('span','Apply to entire artist / album, including correct tracks'),whole):null,
         msg('By default, only active genre findings'+(source?' with this exact tag combination':' in this group')+' are edited. No global mapping changes.'),
-        btn('Preview genre correction',e=>busy(e.currentTarget,async()=>{if(!target.value)throw Error('Choose an approved genre.');const payload=whole.checked?{...groupScope(g),scope_edit:true,changes:{genre:target.value}}:{...groupPayload(g),operation:'genre',genre:target.value,learn_genre:false,...(source?{genre_values:source.values}:{})};dialog.close();await submit(payload,'fix',true)}),'primary',!conf.write_enabled))
+        btn('Apply genre correction',e=>busy(e.currentTarget,async()=>{if(!target.value)throw Error('Choose an approved genre.');const payload=whole.checked?{...groupScope(g),scope_edit:true,changes:{genre:target.value}}:{...groupPayload(g),operation:'genre',genre:target.value,learn_genre:false,...(source?{genre_values:source.values}:{})};dialog.close();await submit(payload,'fix',true)}),'primary',!conf.write_enabled))
     }catch(e){clear(host,msg(e.message,true))}
   }
   function breakdown(g){
@@ -294,32 +329,29 @@ async function v7Fixes(){
     }catch(e){loaded=false;clear(body,msg(e.message,true))}});return panel
   }
   function groupActions(g){
-    const {artist:a,album:b}=groupScope(g),ks=g.kinds||{},hasGenre=['incorrect genres','missing genres','inconsistent genres'].some(k=>ks[k]),hasWritable=hasGenre||ks['missed singles']||ks.metadata;
-    const opts=[['','Fix group…']];
-    if(hasWritable)opts.push(['suggested','Apply safe suggestions']);
-    if(hasGenre)opts.push(['genre','Choose approved genre']);
-    if(ks['missed singles'])opts.push(['singles_folder','Move already-tagged Singles'],['singles_tags','Consolidate Singles album (no move)'],['singles_both','Fix Singles folder and tags']);
-    if(ks.metadata)opts.push(['metadata_normalize','Normalize artist']);
-    if(ks.duplicates)opts.push(['review','Review duplicate candidates']);
-    else if(ks['low quality']||ks['corrupted audio']||ks['missing artwork'])opts.push(['review','Review affected files']);
-    opts.push(['edit','Advanced group tags'],['select','Select all in group'],['dismiss','Dismiss group']);
+    const {artist:a,album:b}=groupScope(g),opts=v78Actions(Object.keys(g.kinds||{}),{group:true});
+    opts[0]=['suggested','Apply safe suggestions'];opts.unshift(['','Fix group…']);
     const menu=choice('Fix group for '+g.name,opts,'');
     const go=btn('Apply',e=>busy(e.currentTarget,async()=>{const choice=menu.value;menu.value='';if(!choice)return;
       if(choice==='genre')return chooseGroupGenre(g);
       if(choice==='edit')return groupEdit(a,b);
       if(choice==='review')return scopeTo(a,b);
-      if(choice==='select')return scopeTo(a,b,true);
+      if(choice==='export')return exportFindings(groupPayload(g));
+      if(choice==='select')return selectGroups([g.path],true);
       if(choice==='dismiss')return submit(groupPayload(g),'dismiss',true);
       if(!conf.write_enabled)throw Error('Music library writes are disabled.');
-      return submit({...groupPayload(g),operation:choice==='suggested'?'':choice,...(choice.startsWith('singles_')?{move_singles:choice!=='singles_tags'}:{})},'fix',true)
+      return submit({...groupPayload(g),operation:choice==='suggested'?'':choice,...(choice.startsWith('singles_')?{move_singles:['singles_folder','singles_both'].includes(choice)}:{})},'fix',true)
     }),'',true);
-    menu.onchange=()=>{go.disabled=!menu.value||(!conf.write_enabled&&!['review','select','dismiss'].includes(menu.value))};
+    menu.onchange=()=>{go.disabled=!menu.value||(!conf.write_enabled&&!['review','export','select','dismiss'].includes(menu.value))};
     return E('div',{class:'actions v75-group-actions'},btn(artist?'Open album':'Open artist',()=>scopeTo(a,b),'primary'),menu,go);
   }
   function groupCard(g){
     const symbol=E('div',{class:'v73-folder-symbol'},artist?'▤':'♫');
+    const ids=groupIds.get(g.path),box=E('input',{type:'checkbox','aria-label':'Select '+g.name,checked:ids?.length?ids.every(checked):allSelected});
+    if(ids?.length)box.indeterminate=ids.some(checked)&&!ids.every(checked);
+    box.onchange=async()=>{box.disabled=true;try{await selectGroups([g.path],box.checked)}catch(e){toast(e.message,true);renderRows()}finally{box.disabled=false}};
     if(g.artwork){const im=E('img',{src:g.artwork,alt:'',loading:'lazy',onerror:()=>im.remove()});symbol.append(im)}
-    return E('article',{class:'v73-group panel v75-group'},E('div',{class:'v75-group-head'},E('div',{class:'v73-group-title'},symbol,E('div',{},text('h3',g.name),text('p',g.songs.toLocaleString()+' songs · '+g.issues.toLocaleString()+' issues','meta'),E('div',{class:'v75-kind-chips'},...issueLabels(g)))),groupActions(g)),g.genre_summary?.length?E('div',{class:'v75-genre-values'},...g.genre_summary.map(x=>text('span',x.label+' · '+x.tracks,'meta'))):null,breakdown(g))
+    return E('article',{class:'v73-group panel v75-group'},E('div',{class:'v75-group-head'},E('div',{class:'v73-group-title'},box,symbol,E('div',{},text('h3',g.name),text('p',g.songs.toLocaleString()+' songs · '+g.issues.toLocaleString()+' issues','meta'),E('div',{class:'v75-kind-chips'},...issueLabels(g)))),groupActions(g)),g.genre_summary?.length?E('div',{class:'v75-genre-values'},...g.genre_summary.map(x=>text('span',x.label+' · '+x.tracks,'meta'))):null,breakdown(g))
   }
   function renderScope(){
     clear(scopeNav,btn('All artists',()=>scopeTo()),artist?btn(artist,()=>scopeTo(artist),'',false):null,album?text('strong',album.split('/').pop()):null,artist?btn('Edit '+(album?'album':'artist')+' tags',()=>groupEdit(artist,album),'',!conf.write_enabled):null);
@@ -338,7 +370,7 @@ async function v7Fixes(){
         E('div',{class:'v7-issue-top'},E('input',{type:'checkbox',checked:checked(r.id),disabled:wasQueued,'aria-label':'Select '+r.path,onchange:e=>{change(r.id,e.target.checked);e.target.closest('article').classList.toggle('v72-checked',e.target.checked)}}),v6Flag(r.kind),wasQueued?v6Flag('Queued'):null),
         text('p',r.path,'v7-path'),text('p',r.detail,'muted'),r.genre_source?text('small','Suggestion: '+r.genre_source,'meta'):null,
         proposed.length?E('div',{class:'v72-diff'},...proposed.map(([key,val])=>E('div',{class:'v72-diff-row'},text('small',key==='albumartist'?'Album artist':key,'meta'),text('span',tag[key]||'Missing','v72-before'),text('span','→','meta'),text('strong',val,'v72-after')))):null,
-        canClear?text('p','Unresolved genre → no genre (assign later in Missing genres).','meta'):null,r.single_group?text('p','Assign shared Singles album identity. Preserve release IDs and dates.','meta'):null,
+        canClear?text('p','Unresolved genre → no genre (assign later in Missing genres).','meta'):null,r.single_group?text('p','Remove conflicting album IDs and retired Requestarr IDs. Preserve recording IDs and dates.','meta'):null,
         r.remove?.length?text('p','Remove extra tags: '+r.remove.join(', '),'meta'):null,
         doMove&&eligible?E('div',{class:'v72-destination'},text('small','Move to','meta'),text('strong',r.path.split('/')[0]+'/Singles/'+r.path.split('/').pop(),'v7-path')):null,
         approved?E('div',{class:'v72-unknown'},text('small','Current genre: '+(r.genre_values?.join(' + ')||tag.genre||'Missing'),'meta'),approved):null,
@@ -357,10 +389,7 @@ async function v7Fixes(){
     const seq=++serial;
     try{const d=await api('/v73/groups?'+new URLSearchParams({kind,q:filter.value,artist,album,offset:String(offset)}));if(view!=='fixes'||seq!==serial)return;
       total=d.total;groupTotal=d.group_total;limit=d.limit;
-      const before=globalAction.value,opts=[['','Apply safe suggestions']];
-      if(!kind||kind==='metadata')opts.push(['metadata_normalize','Normalize artist']);
-      if(!kind||['incorrect genres','missing genres','inconsistent genres'].includes(kind))opts.push(['genre','Choose approved genre']);
-      if(!kind||kind==='missed singles')opts.push(['singles_folder','Move already-tagged Singles'],['singles_tags','Consolidate Singles album (no move)'],['singles_both','Fix Singles folder and tags']);
+      const before=globalAction.value,opts=v78Actions(kind?[kind]:v7Kinds.map(x=>x[0]));
       clear(globalAction,...opts.map(([value,label])=>E('option',{value},label)));globalAction.value=opts.some(x=>x[0]===before)?before:'';
 if(offset>=groupTotal&&offset>0){offset=Math.max(0,Math.floor((groupTotal-1)/limit)*limit);return load()}rows=d.rows;groups=d.groups;
       const disabled={'duplicates':!conf?.duplicates,'low quality':!conf?.quality,'missing artwork':!conf?.missing_art,'missing genres':!conf?.missing_genre,'incorrect genres':!conf?.genre,'inconsistent genres':!conf?.album_genre_consistency,'missed singles':!conf?.singles,'corrupted audio':!conf?.corrupt};
@@ -376,7 +405,7 @@ if(offset>=groupTotal&&offset>0){offset=Math.max(0,Math.floor((groupTotal-1)/lim
     }catch(e){if(view==='fixes')clear(status,msg(e.message,true))}finally{loading=false}
   }
   clear(main,v6Heading('Library Fixes','Open an artist, then an album to review songs. Repair or dismiss entire groups from here.'),E('div',{class:'actions'},v7Action('Scan library',async()=>{await api('/v7/scan',{full:false});toast('Scan queued');loadStatus()}),btn('Automatic Tagger',()=>show('tagger')),btn('File Explorer',()=>show('files')),btn('Job Queue',()=>show('jobs')),btn('Tagger Activity & Undo',()=>show('tagactivity')),btn('Refresh',()=>{loadStatus();load()}),btn('Dismissed issues',v71Dismissed)),status,scanOptions,metrics,scopeNav,
-    E('div',{class:'v72-toolbar'},filter,E('div',{class:'actions'},all,page,none,selectedText),E('div',{class:'v76-bulk-action'},E('label',{class:'field'},'Bulk repair action',globalAction),fixAll),text('p','Normalize artist uses the artist folder for both Artist and Album Artist, removes redundant artist tags and artist IDs, and preserves other MusicBrainz tags.','help'),E('div',{class:'v72-bulk-options'},E('label',{class:'field'},'Approved genre (override for Choose genre; fallback otherwise)',genre),E('label',{class:'v7-switch'},text('span','Move selected one-file releases into Singles'),move)),E('label',{class:'v7-switch'},text('span','Learn exact source genres from these corrections'),learn),E('div',{class:'actions'},fix,dismiss)),
+    E('div',{class:'v72-toolbar'},filter,E('div',{class:'actions'},all,page,none,selectedText),E('div',{class:'v76-bulk-action'},E('label',{class:'field'},'Bulk repair action',globalAction),fixAll),text('p','Actions apply to selected findings or all matching results. Normalize artist removes enabled extra identities and contributor credits. No confirmation popup.','help'),E('div',{class:'v72-bulk-options'},E('label',{class:'field'},'Approved genre (override for Choose genre; fallback otherwise)',genre),E('label',{class:'v7-switch'},text('span','Move confirmed one-file releases into Singles'),move)),E('label',{class:'v7-switch'},text('span','Learn exact source genres from these corrections'),learn),E('div',{class:'actions'},fix,dismiss)),repairNotice,
     list);
   let delay;filter.oninput=()=>{reset();offset=0;clearTimeout(delay);delay=setTimeout(load,200)};
   try{conf=await api('/v7/settings');if(view!=='fixes')return;clear(genre,E('option',{value:''},'Use configured genre resolution policy'),...conf.genres.map(x=>E('option',{value:x},x)));renderOptions();await loadStatus();if(view==='fixes')timer=setInterval(loadStatus,4000)}catch(e){clear(list,msg(e.message,true))}
@@ -388,7 +417,7 @@ async function v7Files(){
 }
 async function v7Jobs(){
   const box=E('div',{},skeleton());clear(main,v6Heading('Job Queue','Track scans, repairs, quarantines and undo operations.'),E('div',{class:'actions'},btn('Refresh',()=>load()),btn('Library Fixes',()=>show('fixes')),btn('Automatic Tagger',()=>show('tagger'))),box);
-  async function load(){try{const d=await api('/v7/jobs');if(view!=='jobs')return;clear(box,...d.map(j=>E('article',{class:'panel v7-issue'},E('div',{class:'v6-service-top'},text('h3',j.body?.genre_label?'Genre: '+j.body.genre_label+' → '+j.body.target:j.kind),v6Flag(j.paused?'Paused':j.status)),text('p',j.actor+' · '+v6Time(j.created),'meta'),j.body?.items?text('p',j.body.items.length+' reviewed files','meta'):j.body?.total!=null?text('p',j.body.total+' selected operations · '+(j.body.skipped||0)+' left for review','meta'):null,j.progress?E('div',{class:'v71-scan-progress'},text('strong',j.progress.done+' / '+j.progress.total+' checked'),E('progress',{value:j.progress.done,max:Math.max(1,j.progress.total),'aria-label':'Bulk repair progress'}),text('p',j.progress.succeeded+' completed · '+j.progress.failed+' failed · '+Math.max(0,j.progress.total-j.progress.done)+' not attempted','meta'),j.progress.rate!=null?E('div',{class:'v6-metrics'},v6Stat('Files / sec',j.progress.rate),v6Stat('ETA',j.progress.eta==null?'—':Math.ceil(j.progress.eta/60)+' min'),v6Stat('Workers',j.progress.workers||1)):null):j.status==='running'?E('progress',{'aria-label':'Job running'}):null,j.kind==='scan'&&j.results?.[0]?.message?msg(j.results[0].message):null,j.message?msg(j.message,true):null,j.errors?.length?E('details',{open:j.status==='failed'},text('summary',j.errors.length+' recorded errors'),...j.errors.map(e=>msg((e.path?e.path+' · ':'')+e.error,true))):null,j.retry_available?btn('Retry failed / unattempted files',e=>busy(e.currentTarget,async()=>{const p=await api('/v75/retry-preview',{id:j.id});if(!p.id)throw Error('No unchanged eligible files remain. Review Library Fixes.');if(!await v73PlanDialog(p))return;await api('/v72/apply',{id:p.id,confirm:true});toast('Retry queued');load()}),'primary'):null,j.results?.length?text('p',j.kind==='scan'?(j.results[0].files||0)+' files checked · '+(j.results[0].repaired||0)+' repaired':j.results.length+' completed operation(s)','meta'):null,j.status==='running'&&j.kind==='bulk fix'?btn(j.paused?'Resume job':'Pause after active files',e=>busy(e.currentTarget,async()=>{await api('/v76/job-pause',{id:j.id,pause:!j.paused});load()})):null,(j.status==='queued'||j.status==='running'&&['scan','bulk fix','bulk dismiss'].includes(j.kind))?v7Action(j.status==='running'?'Stop job safely':'Cancel job',async()=>{await api('/v7/jobs/cancel',{id:j.id});load()}):null)),!d.length?msg('No maintenance jobs yet.'):null)}catch(e){clear(box,msg(e.message,true))}}
+  async function load(){try{const d=await api('/v7/jobs');if(view!=='jobs')return;clear(box,...d.map(j=>E('article',{class:'panel v7-issue'},E('div',{class:'v6-service-top'},text('h3',j.body?.genre_label?'Genre: '+j.body.genre_label+' → '+j.body.target:j.kind),v6Flag(j.paused?'Paused':j.status)),text('p',j.actor+' · '+v6Time(j.created),'meta'),j.body?.items?text('p',j.body.items.length+' reviewed files','meta'):j.body?.total!=null?text('p',j.body.total+' selected operations · '+(j.body.skipped||0)+' left for review','meta'):null,j.progress?E('div',{class:'v71-scan-progress'},text('strong',j.progress.done+' / '+j.progress.total+' checked'),E('progress',{value:j.progress.done,max:Math.max(1,j.progress.total),'aria-label':'Bulk repair progress'}),text('p',j.progress.succeeded+' completed · '+j.progress.failed+' failed · '+(j.progress.moved||0)+' moved · '+Math.max(0,j.progress.total-j.progress.done)+' not attempted','meta'),j.progress.rate!=null?E('div',{class:'v6-metrics'},v6Stat('Files / sec',j.progress.rate),v6Stat('ETA',j.progress.eta==null?'—':Math.ceil(j.progress.eta/60)+' min'),v6Stat('Workers',j.progress.workers||1)):null):j.status==='running'?E('progress',{'aria-label':'Job running'}):null,j.kind==='scan'&&j.results?.[0]?.message?msg(j.results[0].message):null,j.message?msg(j.message,true):null,j.errors?.length?E('details',{open:j.status==='failed'},text('summary',j.errors.length+' recorded errors'),...j.errors.map(e=>msg((e.path?e.path+' · ':'')+e.error,true))):null,j.retry_available?btn('Retry failed / unattempted files',e=>busy(e.currentTarget,async()=>{const p=await api('/v75/retry-preview',{id:j.id});if(!p.id)throw Error('No unchanged eligible files remain. Review Library Fixes.');await api('/v72/apply',{id:p.id,confirm:true});toast('Retry queued');load()}),'primary'):null,j.results?.length?text('p',j.kind==='scan'?(j.results[0].files||0)+' files checked · '+(j.results[0].repaired||0)+' repaired':j.results.length+' completed operation(s)','meta'):null,j.status==='running'&&j.kind==='bulk fix'?btn(j.paused?'Resume job':'Pause after active files',e=>busy(e.currentTarget,async()=>{await api('/v76/job-pause',{id:j.id,pause:!j.paused});load()})):null,(j.status==='queued'||j.status==='running'&&['scan','bulk fix','bulk dismiss'].includes(j.kind))?v7Action(j.status==='running'?'Stop job safely':'Cancel job',async()=>{await api('/v7/jobs/cancel',{id:j.id});load()}):null)),!d.length?msg('No maintenance jobs yet.'):null)}catch(e){clear(box,msg(e.message,true))}}
   await load();if(view==='jobs')timer=setInterval(load,2500)
 }
 async function v7Artwork(){
@@ -423,7 +452,7 @@ async function v76MetadataEditor(){
     const payload={files:[...selected.values()].map(x=>({path:x.path,signature:x.signature})),all,exclude:[...excluded],q:search.value,changes,clear:clearFields,raw_edits:rawEdits,normalize:normalize.checked};
     const p=await api('/v76/editor-plan',payload);
     if(!p.id){toast('No eligible metadata changes.');return}
-    const confirmed=await v73PlanDialog(p);if(!confirmed)return;
+
     const job=await api('/v72/apply',{id:p.id,confirm:true});editorJobs.add(job.id);clear(status,msg(p.eligible.toLocaleString()+' files queued · '+p.skipped+' unchanged / skipped.'),btn('View job queue',()=>show('jobs')));toast('Metadata repair queued');normalize.checked=false;for(const f of [...Object.values(fields),...Object.values(rawFields)])f.enable.checked=false;update();
   }),'primary',true);
   function update(){

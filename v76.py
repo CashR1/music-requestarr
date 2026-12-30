@@ -10,6 +10,7 @@ import v72
 import v74
 import genre_rules as gr
 import v77
+import v78
 
 STATE_LOCK=threading.RLock()
 INFLIGHT={}
@@ -350,7 +351,7 @@ def editor_plan(body:dict,req:Request):
                 a=Path(path).parts[0]
                 for k in ('artist','albumartist'):
                     if k not in changes and k not in clear and info['values'].get(k)!=[a]:ch[k]=a
-                extra=[k for k in info.get('extra',[]) if t.artist_extra(k)]
+                extra=v78.enabled_removals(info.get('extra',[]),conf)
             if ch or rm or extra or raw_edits:plans.append({'path':path,'signature':sig,'changes':ch,'clear':rm,'raw_edits':raw_edits,'remove':extra,'move':False,'editor':True,'source_ids':[]})
     return v72.save_draft(u,summary_for(plans,conf,selected,scope_edit=True,fast=True),plans)
 

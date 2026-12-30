@@ -25,9 +25,9 @@ def repair_allowed(s, hour=None):
     return a==b or (a<=hour<b if a<b else hour>=a or hour<b)
 
 def backup_mode(path,move,conf):
-    # Moves and destructive quarantine retain complete backups independently.
-    if move:return 'full'
+    # No permanent backup when explicitly disabled; protected atomic moves still verify.
     mode=conf['backup_mode']
+    if move and mode!='none':return 'full'
     if mode=='metadata' and Path(path).suffix.lower()!='.flac':return 'full'
     return mode
 

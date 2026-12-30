@@ -41,7 +41,7 @@ class SinglesAndGenres(unittest.TestCase):
     def issues(self,kind):
         return self.client.get('/api/v7/issues',params={'kind':kind}).json()['rows']
 
-    def test_split_singles_no_move_keeps_original_release_and_track_metadata(self):
+    def test_standard_singles_migration_with_no_move(self):
         self.start()
         a=self.create('A','Release A','One',date='2017',track='1/1')
         b=self.create('A','Release B','Two',date='2025',track='2',albumartist='Wrong')
@@ -49,44 +49,53 @@ class SinglesAndGenres(unittest.TestCase):
         d=self.create('B','Release A','Four')
         e=self.create('A','Real album','Five',album='Real album',release='album',track='1/12')
         f=self.create('A','Real EP','Six',album='Real EP',release='ep')
-        originals={p:{k:list(FLAC(p).get(k,[])) for k in ['musicbrainz_albumid','musicbrainz_releasegroupid','musicbrainz_trackid','tracknumber','date']} for p in (a,b,c,d,e,f)}
+        for path in (a,b,c,d,e):
+            raw=FLAC(path);raw['requestarr_albumid']=['requestarr-singles-retired'];raw.save();os.utime(path,(time.time()-1800,)*2)
+        originals={p:{k:list(FLAC(p).get(k,[])) for k in ('musicbrainz_trackid','tracknumber','date')} for p in (a,b,c,d,e,f)}
         with patch.dict(os.environ,self.env(self.root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
             self.request('/v7/settings',{'singles_folder':False})
             t.scan_library();rows=self.issues('missed singles')
-            self.assertEqual(len(rows),4);self.assertTrue(all(x['single_group'] for x in rows));self.assertTrue(all('split Singles album identity' in x['single_reason'] for x in rows))
+            self.assertEqual(len(rows),4);self.assertTrue(all(x['single_group'] for x in rows))
             p=self.request('/v72/plan',{'all':True,'kind':'missed singles','operation':'singles_tags','move_singles':False,'fast':True})
             self.assertEqual(p['eligible'],4);self.assertEqual(p['moves'],0)
             job=self.apply(p);self.assertEqual(job['status'],'complete',job)
             for path in (a,b,c,d):
                 self.assertTrue(path.exists())
-                self.assertEqual(FLAC(path)['requestarr_albumid'],[v77.group_id(path.relative_to(self.root).parts[0])])
-                self.assertEqual(FLAC(path)['albumartist'],[path.relative_to(self.root).parts[0]])
+                raw=FLAC(path)
+                for k in ('requestarr_albumid','musicbrainz_albumid','musicbrainz_releasegroupid'):self.assertNotIn(k,raw)
+                self.assertEqual(raw['albumartist'],[path.relative_to(self.root).parts[0]])
+                self.assertEqual(raw['artist'],[path.relative_to(self.root).parts[0]])
             for path,old in originals.items():
                 self.assertEqual({k:list(FLAC(path).get(k,[])) for k in old},old)
-            for path in (e,f):self.assertNotIn('requestarr_albumid',FLAC(path))
+            for path in (e,f):self.assertIn('musicbrainz_albumid',FLAC(path))
             t.scan_library();self.assertEqual(self.issues('missed singles'),[])
-            # Idempotent, old cached index upgrades on preview and normal albums stay untouched.
-            t.scan_library();self.assertEqual(t.state()['changed'],0)
-            # Explicitly undo album membership in editor also removes the private grouping tag.
-            plan=self.request('/v76/editor-plan',{'files':[{'path':a.relative_to(self.root).as_posix(),'signature':t.signature(a)}],'changes':{'album':'Original release'}})
-            self.assertEqual(self.apply(plan)['status'],'complete');self.assertNotIn('requestarr_albumid',FLAC(a))
+            p=self.request('/v72/plan',{'all':True,'kind':'metadata','operation':'metadata_custom'})
+            self.assertEqual(self.apply(p)['status'],'complete')
+            self.assertNotIn('requestarr_albumid',FLAC(e));self.assertIn('musicbrainz_albumid',FLAC(e))
+            t.scan_library();t.scan_library();self.assertEqual(t.state()['changed'],0)
 
-    def test_mp3_and_m4a_custom_identity_and_new_file_automation(self):
+    def test_mp3_m4a_flac_standard_ids_and_new_file_automation(self):
         self.start()
         a=self.create('A','MP3','One',suffix='mp3')
         b=self.create('A','M4A','Two',suffix='m4a')
+        from mutagen.id3 import TXXX
+        from mutagen.mp4 import MP4FreeForm
+        raw=ID3(a);raw.add(TXXX(encoding=3,desc='REQUESTARR_ALBUMID',text=['legacy-id']));raw.save(a)
+        raw=MP4(b);raw['----:com.apple.iTunes:REQUESTARR_ALBUMID']=[MP4FreeForm(b'legacy-id')];raw.save()
+        for p in (a,b):os.utime(p,(time.time()-1800,)*2)
         with patch.dict(os.environ,self.env(self.root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
-            self.request('/v7/settings',{'auto_apply':True,'singles_folder':True,'auto_single_move':False})
+            self.request('/v7/settings',{'auto_apply':True,'singles_folder':True,'auto_single_move':True})
             t.scan_library(apply=True,only='singles')
-            self.assertTrue(a.exists() and b.exists())
-            self.assertEqual(ID3(a)['TXXX:REQUESTARR_ALBUMID'].text,[v77.group_id('A')])
-            self.assertEqual(ID3(a)['TXXX:MusicBrainz Album Id'].text,['release-One'])
-            self.assertEqual(MP4(b)['----:com.apple.iTunes:REQUESTARR_ALBUMID'][0].decode(),v77.group_id('A'))
+            da=self.root/'A'/'Singles'/'One.mp3';db=self.root/'A'/'Singles'/'Two.m4a'
+            self.assertTrue(da.exists() and db.exists());self.assertFalse(a.exists() or b.exists())
+            self.assertNotIn('TXXX:REQUESTARR_ALBUMID',ID3(da));self.assertNotIn('TXXX:MusicBrainz Album Id',ID3(da))
+            self.assertNotIn('----:com.apple.iTunes:REQUESTARR_ALBUMID',MP4(db))
             c=self.create('A','Later','Three',album='Original single')
             t.scan_library(apply=True,new_only=True,only='singles')
-            self.assertEqual(FLAC(c)['album'],['Singles'])
-            self.assertEqual(FLAC(c)['requestarr_albumid'],[v77.group_id('A')])
-            self.assertTrue(c.exists())
+            dest=self.root/'A'/'Singles'/'Three.flac'
+            self.assertEqual(FLAC(dest)['album'],['Singles'])
+            self.assertNotIn('requestarr_albumid',FLAC(dest));self.assertNotIn('musicbrainz_albumid',FLAC(dest))
+            self.assertFalse(c.exists())
 
     def test_genre_resolution_clear_and_manual_reassign(self):
         self.start()
