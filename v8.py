@@ -382,7 +382,12 @@ def safe_genre(q):
 def recommendations(req:Request,genre:str='',country:str='',decade:str=''):
     u=m.who(req);name=u['name'];m.rate(req,'v8suggest',name,12,60)
     if genre and not safe_genre(genre) or country and not re.fullmatch('[A-Za-z]{2}',country) or decade and not re.fullmatch(r'(?:19|20)[0-9]0',decade):m.err(400,'Invalid discovery filters.')
-    frequent,recent=live_sample(req);p=save_sample(name,frequent,recent)
+    import v10
+    genres_hist,artists_hist=v10.taste(name) if v10.ready(name) else ({},{})
+    if genres_hist and artists_hist:
+        frequent=[];p={'genres':dict(genres_hist.most_common(12)),'artists':dict(artists_hist.most_common(12))}
+    else:
+        frequent,recent=live_sample(req);p=save_sample(name,frequent,recent)
     genres=[g for g,n in sorted(p['genres'].items(),key=lambda x:-x[1]) if safe_genre(g)]
     if not genres:
         # Use only metadata of artists actually in the listener's frequent album sample.

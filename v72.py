@@ -292,7 +292,7 @@ def run_batch(job):
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled' WHERE id=?",(ident,))
         m.err(409,'Old repair plan cancelled. Scan and select again.')
     errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=checked=moved=0;last=0;conf=t.settings();start=time.monotonic()
-    workers=conf['repair_workers'] if data['summary'].get('fast') and action=='fix' else 1
+    workers=min(3,conf['repair_workers']) if data['summary'].get('fast') and action=='fix' else 1
     if action=='fix' and data['summary'].get('backup_mode','full')!=conf['backup_mode']:
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled',body='{}' WHERE id=?",(ident,))
         m.err(409,'Backup policy changed. Preview again.')

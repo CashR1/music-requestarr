@@ -111,11 +111,20 @@ def artist(req:Request,id:str):
     a=[album_card(x,base) for x in m.dicts(raw.get('album')) if x.get('id')]
     with m.db() as c:
         tracked={r[0]:json.loads(r[1]) for r in c.execute('SELECT id,body FROM v9_albums WHERE name=?',(u['name'],))}
+    import v10
+    historical=defaultdict(set)
+    history_ready=bool(v10.ready(u['name']))
+    if history_ready:
+        for t in v10.lifetime(u['name']):
+            if t.get('album_id'):historical[t['album_id']].add(t['id'])
     for x in a:
         if x['id'] in tracked:
             saved=tracked[x['id']]
             x.update(known=saved['known'],listened=saved['listened'],complete=saved['complete'])
             if x['song_count'] is None:x['song_count']=saved['song_count']
+        if history_ready:
+            count=len(historical.get(x['id'],()))
+            x.update(listened=count,known=x['song_count'] or count,complete=bool(x['song_count'] and count>=x['song_count']))
     try:
         info=v8.cached(v8.session_key(req,'v9artistinfo:'+id),600,lambda:m.nav_user_call(req,'getArtistInfo2',{'id':id,'count':15,'includeNotPresent':False})).get('artistInfo2',{})
     except (m.ServiceError,m.HTTPException):info={}
@@ -152,6 +161,8 @@ def scan(body:dict,req:Request):
 @m.app.post('/api/v9/sync')
 def sync(body:dict,req:Request):
     u=m.who(req);m.rate(req,'v9sync',u['name'],20,60)
+    import v10
+    if v10.ready(u['name']):return {'checked':0,'failed':0,'historical':True,'at':m.now()}
     def fetch():
         frequent,recent=v8.live_sample(req)
         # Recent first; frequent baselines improve coverage of new accounts.
@@ -307,7 +318,7 @@ def challenges(req:Request):
     # Only opt-in contestants share scores. No private history, titles or album targets.
     public={n:observations(n,week,end) for n in names}
     return {'start':week,'end':end,'goals':[g|{'progress':progress(g,rows),'leaders':sorted([{'name':n,'progress':progress(g,r)} for n,r in public.items()],key=lambda r:-r['progress'])[:10] if g['shared'] else []} for g in goals],
-            'note':'Weekly goals use distinct tracks/artists with an observed increase in play count. Competition participation is opt-in.'}
+            'note':'Weekly goals use distinct tracks/artists with recorded listening activity (or play-count increases if historical data is unavailable). Competition participation is opt-in.'}
 
 @m.app.get('/api/v9/config')
 def config(req:Request):

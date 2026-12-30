@@ -11,6 +11,8 @@ services:
       MUSIC_LIBRARY_ROOT: /music
       MUSIC_LIBRARY_WRITE_ENABLED: "false"
       SOULARR_DATA_DIR: /soularr-data
+      # Optional historical listening source (read-only)
+      NAVIDROME_HISTORY_DB: /navidrome-data/navidrome.db
       # FANART_API_KEY: "optional-fanart-api-key"
       # VPN_HEALTH_URL: http://YOUR_PRIVATE_HEALTH_ENDPOINT
       TZ: "${TZ:-UTC}"
@@ -19,6 +21,7 @@ services:
       # Optional: replace with your actual TrueNAS dataset paths.
       # - /mnt/YOUR_POOL/YOUR_MUSIC_DATASET:/music:ro
       # - /mnt/YOUR_POOL/YOUR_SOULARR_DATA:/soularr-data:ro
+      # - /mnt/YOUR_POOL/YOUR_NAVIDROME_DATA:/navidrome-data:ro
       # To enable library repairs: change /music:ro to /music:rw and
       # set MUSIC_LIBRARY_WRITE_ENABLED: "true". Keep other mounts read-only.
     restart: unless-stopped

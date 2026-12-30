@@ -1,3 +1,13 @@
+# v0.10.0
+
+- Read-only historical Navidrome scrobble imports with incremental cursor, private lifetime totals and honest date coverage.
+- Consolidated My Music: Overview, Collection, Your listening, Mixes. Generate daily, weekly, monthly and yearly Wrapped recaps.
+- Genre-weighted daily mixes, favorite-artist and rediscovery playlists, custom generation, artist listening milestones, Music DNA and listening eras.
+- Worker-calculated Atlas with progressively expanded bubbles, visible-node culling and smoother transitions.
+- Profile customization (avatar, banner, display name and bio), redesigned achievements, private taste compatibility and opt-in Community Wrapped.
+- Empty folders consolidated into Library Fixes, redundant admin navigation removed, retired migration info removed.
+- Copy-on-write independent temporary copies where supported; streamed fallback, fewer intermediate database writes, and guarded worker profiles.
+
 # v0.9.0
 
 - Continuous pan/zoom atlas with actual genre, artist, album and song nodes, searchable and accessible via a side inspector. Measured sonic links from compatible Navidrome AudioMuse plugins.

@@ -4,6 +4,8 @@ Only a denied chmod on the NEW file is tolerated. Real I/O errors, permissions
 required to create/write/replace, and broader group/other mode bits still fail.
 """
 import errno, os, shutil, stat
+try:import fcntl
+except ImportError:fcntl=None
 from pathlib import Path
 
 ACL_DENIED={errno.EPERM,errno.EACCES}
@@ -58,6 +60,18 @@ def copy_attrs(src,dst,source_stat):
             'attributes_omitted':len(omitted),
             'warning':('chmod restricted; retained the new file ACL and permitted attributes. Verify other services can access the replacement.' if inherited else '')}
 
+def clone_or_copy(original,target):
+    """Try independent copy-on-write extents, never hardlinks. Unsupported filesystems fall back."""
+    if fcntl is not None:
+        try:
+            fcntl.ioctl(target.fileno(),0x40049409,original.fileno()) # Linux FICLONE
+            return 'reflink'
+        except OSError as e:
+            if e.errno not in (errno.EOPNOTSUPP,errno.ENOTTY,errno.EXDEV,errno.EINVAL,errno.EPERM,errno.EACCES,errno.ENOSYS):raise
+            target.seek(0);target.truncate(0);original.seek(0)
+    shutil.copyfileobj(original,target,1024*1024)
+    return 'stream copy'
+
 def copy_file(src,dst,*,private=False):
     """Exclusive destination; return permission diagnostics. Private copies only contain bytes."""
     src=Path(src);dst=Path(dst);created=False
@@ -70,9 +84,9 @@ def copy_file(src,dst,*,private=False):
             fd=operation('creating temporary file',os.open,dst,flags,0o600 if private else (stat.S_IMODE(st.st_mode)&0o777)|0o600)
             created=True
             with os.fdopen(fd,'wb') as target:
-                operation('copying file contents',shutil.copyfileobj,original,target,1024*1024)
+                method=operation('copying file contents',clone_or_copy,original,target)
                 operation('flushing temporary file',target.flush)
-        return {} if private else copy_attrs(src,dst,st)
+        return {} if private else copy_attrs(src,dst,st)|{'copy_method':method}
     except BaseException:
         if created:
             try:dst.unlink(missing_ok=True)

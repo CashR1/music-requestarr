@@ -10,5 +10,5 @@ jobs:
           python-version: '3.13'
       - run: pip install -r requirements-dev.txt
       - run: python -m unittest discover -s tests -v
-      - run: node --check static/app.js && node --check static/v6.js && node --check static/v7.js && node --check static/v71.js && node --check static/v8.js && node --check static/v9.js && node tests/graph_v090.js
+      - run: node --check static/app.js && node --check static/v6.js && node --check static/v7.js && node --check static/v71.js && node --check static/v8.js && node --check static/v9.js && node --check static/v10.js && node --check static/v10-atlas-worker.js && node tests/graph_v090.js && node tests/graph_v0100.js
       - run: docker build -t music-requestarr:test .

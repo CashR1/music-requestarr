@@ -1,3 +1,18 @@
+# Upgrade to v0.10.0 from v0.9.0
+
+1. Finish active repair jobs and back up the existing Requestarr /data volume. Retain the existing application name, UID/GID, music mount, environment and connection settings.
+2. Extract the new repository ZIP over the existing Git checkout, including .github. Commit and push, then create the tag **v0.10.0**. Wait for Publish container to pass. Set the existing TrueNAS app image to:
+
+       image: ghcr.io/cashr1/music-requestarr:0.10.0
+
+3. To import historical listening, mount the host directory where Navidrome stores navidrome.db (the same one Navidrome uses as /data) read-only to /navidrome-data. Add NAVIDROME_HISTORY_DB: /navidrome-data/navidrome.db under the existing environment block. Keep all other mounts. The expected directory must be readable to Requestarr, including SQLite WAL/SHM when present. Read the detailed instructions in FEATURES-v0.10.0.md.
+4. Restart the existing app. Check Connections > Navidrome listening history, then My Music > Your listening. The worker syncs every three minutes. If the source lacks historical events, no past dates are invented. Sign out and back in if the existing Navidrome session has expired.
+5. No changes to Navidrome album grouping, track numbering, existing tag policy, or music metadata are required. Empty folders remain automatic when the current cleanup and write settings permit it.
+
+See [FEATURES-v0.10.0.md](FEATURES-v0.10.0.md).
+
+---
+
 # Upgrade to v0.9.0 from v0.8.0
 
 1. Finish any active tagging and repair jobs. Keep the existing /data volume, mounts, environment and UID/GID. The new private listening tables are additive.

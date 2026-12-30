@@ -1,0 +1,10 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+let result;
+const context=vm.createContext({self:{postMessage:r=>result=r}});
+vm.runInContext(fs.readFileSync('static/v10-atlas-worker.js','utf8'),context);
+const albums=Array.from({length:3000},(_,i)=>({id:'album'+i,artist_id:'artist'+(i%1300),name:'Artist '+i%1300,title:'Record '+i,genres:['Genre '+i%30],song_count:12}));
+const start=performance.now();context.self.onmessage({data:albums});assert(!result.error,result.error);
+assert.equal(result.graph.artists.size,1300);assert.equal(result.graph.albumMap.size,3000);
+const cloned=structuredClone(result.graph);assert.equal(cloned.clouds.size,30);
+assert(cloned.nodes.get('b:album100').parent.startsWith('a:'));
+console.log('Worker layout for 3,000 albums and 1,300 artists: '+Math.round(performance.now()-start)+' ms; structured clone validated.');

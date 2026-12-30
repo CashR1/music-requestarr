@@ -684,7 +684,8 @@ def repair(body,actor,manual=True):
     published=False;stage='creating repair backup'
     active={'status':'running','actor':actor,'path':plan['path'],'destination':plan['destination'],'before':{k:plan['current_values'].get(k,[]) for k in list(plan['changes'])+plan['clear']+['Raw: '+k for k in plan['raw_edits']]},'changes':plan['changes']|{k:'' for k in plan['clear']}|{'Raw: '+k:x for k,x in plan['raw_edits'].items()},'remove':plan['remove'],'started':m.now(),'stage':stage}
     def live(stage):
-        active['stage']=stage;m.v76.live_repair(rid,active);put('v7_runtime','active-repair',active)
+        active['stage']=stage;m.v76.live_repair(rid,active)
+        if stage=='creating repair backup':put('v7_runtime','active-repair',active)
     live(stage)
     try:
         if mode=='full':
