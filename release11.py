@@ -87,7 +87,7 @@ def catalog_index():
 
 def release_groups(info):
     from v78 import norm
-    return {str(x).strip().casefold() for k,vals in info.get('singles_identity',{}).get('release_values',{}).items() if norm(k)=='musicbrainzreleasegroupid' for x in vals if x}
+    return {str(x).strip().casefold() for k,vals in info.get('singles_identity',{}).get('release_values',{}).items() if norm(k)=='musicbrainzreleasegroupid' for x in vals if x} | set(info.get('preserved_release_groups',[]))
 def catalog_hint(info,index):
     found={index[k] for k in release_groups(info) if k in index}
     info.pop('catalog_release',None)

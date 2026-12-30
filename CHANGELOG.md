@@ -1,3 +1,9 @@
+# v0.13.1
+
+- Resolve confirmed Singles destination collisions by comparing decoded audio, retaining distinct versions and quarantining identical reimports with verified backups.
+- Preserve exact release evidence in repair history and protect complete, verified consolidated single releases from Lidarr reacquisition without changing artist or album monitoring.
+- Retry prior destination conflicts and retain unrelated genre corrections when a move cannot safely complete.
+
 # v0.13.0
 
 - Category-level issue switches, canonical Singles folder alias support and protected album handling.

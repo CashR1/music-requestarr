@@ -95,7 +95,7 @@ def history(req:Request,q:str='',offset:int=0):
         total=c.execute('SELECT COUNT(*) FROM v7_repairs'+where,args).fetchone()[0]
         rows=[]
         for raw, in c.execute("SELECT body FROM v7_repairs"+where+" ORDER BY json_extract(body,'$.ts') DESC,rowid DESC LIMIT 25 OFFSET ?",(*args,max(0,offset))):
-            r=json.loads(raw);rows.append({k:r.get(k) for k in ('id','path','destination','actor','ts','status','error','backup_mode')}|{'changes':repair_diff(r)})
+            r=json.loads(raw);rows.append({k:r.get(k) for k in ('id','path','destination','actor','ts','status','error','backup_mode')}|{'changes':repair_diff(r),'destination':r.get('destination') or r.get('keep'),'collision':r.get('collision') or ('identical' if r.get('single_collision') else None)})
     return {'rows':rows,'total':total}
 
 def learning_source(path,signature,values):

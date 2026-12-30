@@ -35,6 +35,11 @@ def estimate_backup(plans,conf):
     total=metadata=full=none=0
     for p in plans:
         mode=backup_mode(p['path'],p.get('move',False),conf)
+        if p.get('move') and conf.get('resolve_single_collisions') and not p.get('restore_album'):
+            try:
+                parts=Path(p['path']).parts;target=v.safe_path(str(Path(parts[0])/'Singles'/parts[-1]))
+                if target.exists():mode='full' # reserve maximum for possible quarantine
+            except (OSError,m.HTTPException):pass
         if mode=='full':full+=1;total+=int(p['signature'][0])
         elif mode=='metadata':metadata+=1;total+=min(int(p['signature'][0]),1024*1024)
         else:none+=1

@@ -227,6 +227,7 @@ def restore(cfg,kind,ident,actor):
         monitor_albums(cfg,[ident],True)
         if not m.lid(cfg,'album/'+str(ident)).get('monitored'):raise m.ServiceError('Restore not verified; snapshot retained.')
     with m.db() as c:c.execute('DELETE FROM v6_pauses WHERE kind=? AND ident=?',(kind,ident))
+    if kind=='album':m.v131.opt_out(ident)
     audit(actor,'monitoring restored',p['name']);return {'restored':True}
 
 @m.app.get('/api/v6/wanted')

@@ -1,4 +1,4 @@
-# Music Requestarr v0.13.0
+# Music Requestarr v0.13.1
 
 **Native metadata engine and artwork manager.** Read [V0.13 features and limits](FEATURES-v0.13.0.md) and [upgrade instructions](UPGRADE.md) before deployment. Incremental watching defaults on; preview scanning works with a read-only music mount. Tag-only repairs default to no permanent backup; see the backup policy. Stop the old Music Tagger before enabling writes.
 
@@ -14,6 +14,10 @@ Search for an artist, request the entire eligible discography, and keep future r
 
 [First-run setup preview](docs/setup.png)
 
+
+## What's new in v0.13.1
+
+Verified Singles reimport collision handling, distinct audio preservation, and reversible Lidarr monitoring protection for fully consolidated, exact single releases. See [feature notes](FEATURES-v0.13.1.md).
 
 ## What's new in v0.13.0
 

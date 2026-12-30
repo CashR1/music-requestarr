@@ -228,7 +228,7 @@ def create_plan(body:dict,req:Request):
     return save_draft(u,summary,plans)
 
 def save_draft(u,summary,plans):
-    summary['repair_revision']=130
+    summary['repair_revision']=131
     if not plans and not summary.get('genre_rule') and not summary.get('genre_rules'):return summary|{'id':None}
     ident=summary['id']
     with m.db() as c:
@@ -267,7 +267,7 @@ def apply(body:dict,req:Request):
         row=c.execute('SELECT * FROM v72_plans WHERE id=?',(ident,)).fetchone()
         if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
         data=json.loads(row['body']);summary=data['summary']
-        if summary['action']=='fix' and summary.get('repair_revision')!=130:m.err(409,'Repair policy changed. Scan and select again.')
+        if summary['action']=='fix' and summary.get('repair_revision')!=131:m.err(409,'Repair policy changed. Scan and select again.')
         if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
         if summary['action']=='fix' and summary['eligible'] and not v.write_enabled():m.err(409,'Music library writes are disabled.')
         queued=m.v76.queued_genres(c) if summary.get('genre_groups') or summary.get('genre_group') else {}
@@ -296,7 +296,7 @@ def run_batch(job):
         if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
         data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
     action=data['summary']['action'];items=data['items'];
-    if action=='fix' and data['summary'].get('repair_revision')!=130:
+    if action=='fix' and data['summary'].get('repair_revision')!=131:
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled' WHERE id=?",(ident,))
         m.err(409,'Old repair plan cancelled. Scan and select again.')
     errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=checked=moved=0;last=0;conf=t.settings();start=time.monotonic()

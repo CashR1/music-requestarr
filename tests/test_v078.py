@@ -56,6 +56,7 @@ class RepairV78(unittest.TestCase):
         existing=self.create('A','Singles','One')
         protected=self.create('A','Album','AlbumSong',album='Album',release='album',track='1/8')
         with patch.dict(os.environ,self.env(self.root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
+            self.request('/v7/settings',{'resolve_single_collisions':False})
             t.scan_library()
             self.assertNotIn(protected.relative_to(self.root).as_posix(),[x['path'] for x in self.issues('missed singles')])
             row=next(x for x in self.issues('missed singles') if x['path']==a.relative_to(self.root).as_posix())

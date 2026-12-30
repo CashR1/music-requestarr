@@ -92,7 +92,7 @@ def folder_info(p, root, moved, conf):
     return None
 
 def moved_folders(c):
-    return {str(Path(r[0]).parent) for r in c.execute("SELECT json_extract(body,'$.path') FROM v7_repairs WHERE json_extract(body,'$.status')='complete' AND json_extract(body,'$.move')=1") if r[0]}
+    return {str(Path(r[0]).parent) for r in c.execute("SELECT json_extract(body,'$.path') FROM v7_repairs WHERE (json_extract(body,'$.status')='complete' AND json_extract(body,'$.move')=1) OR (json_extract(body,'$.status')='quarantined' AND json_extract(body,'$.single_collision')=1)") if r[0]}
 
 def scan_folders(root, candidates, conf, artists=None):
     if not conf['empty_folders']:

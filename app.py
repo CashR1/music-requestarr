@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.13.0'
+VERSION = '0.13.1'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -293,11 +293,12 @@ def finish_job(cfg,j):
     if not artist.get('monitored') or artist.get('monitorNewItems')!='all' or artist.get('metadataProfileId')!=cfg['metadata_id']: raise ServiceError('Artist monitoring or profile changed during refresh. Retry to reconcile.')
     albums=lid(cfg,'album',params={'artistId':j['artist_id']})
     target=[a for a in albums if eligible(a,p)]
-    ids=[a['id'] for a in target if not a.get('monitored')]
+    protected=v131.reconciled_ids() if v7.settings()['protect_single_downloads'] else set()
+    ids=[a['id'] for a in target if not a.get('monitored') and a['id'] not in protected]
     for start in range(0,len(ids),100): lid(cfg,'album/monitor','PUT',data={'albumIds':ids[start:start+100],'monitored':True})
     verified=[a for a in lid(cfg,'album',params={'artistId':j['artist_id']}) if eligible(a,p)]
-    if not verified or not all(a.get('monitored') for a in verified): raise ServiceError('No eligible releases or some releases remain unmonitored. Retry after metadata refresh.')
-    note=f'{len(verified)} known releases monitored; future releases enabled. Soularr handles missing music.'
+    if not verified or not all(a.get('monitored') or a['id'] in protected for a in verified): raise ServiceError('No eligible releases or some releases remain unmonitored. Retry after metadata refresh.')
+    note=f'{len(verified)} releases reconciled; future releases enabled. Soularr handles missing music.'
     if cfg.get('search_on_add') and not j.get('search_sent'):
         lid(cfg,'command','POST',data={'name':'MissingAlbumSearch','artistId':j['artist_id']})
         change_job(j['id'],search_sent=1); note+=' Lidarr search queued.'
@@ -877,7 +878,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.13.0 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.13.1 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
@@ -1160,3 +1161,6 @@ import v13
 SCHEMA += v13.SCHEMA
 import v13listen
 SCHEMA += v13listen.SCHEMA
+
+import v131
+SCHEMA += v131.SCHEMA

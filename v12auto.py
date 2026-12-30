@@ -211,7 +211,20 @@ def drain(planned,stats,progress,retries,conf,priority=None):
     order=deque(work);permission_streak=0;completed=0
     def execute(p):
         try:t.repair(p,'automatic tagger',manual=False);return None
-        except Exception as e:return e
+        except Exception as e:
+            detail=str(getattr(e,'detail',e))
+            if p.get('move') and not p.get('restore_album') and ('Singles destination' in detail or 'Destination exists' in detail):
+                # A blocked move must not block unrelated, independently safe genre edits.
+                # Leave album identity and original release evidence untouched.
+                edits={k:x for k,x in p.get('changes',{}).items() if k=='genre'}
+                clear=[k for k in p.get('clear',[]) if k=='genre']
+                if edits or clear:
+                    try:
+                        t.repair({'path':p['path'],'signature':p['signature'],'changes':edits,'clear':clear},'automatic tagger',manual=False)
+                        p['signature']=t.signature(t.safe_file(p['path']))
+                        with m.db() as c:c.execute('INSERT OR IGNORE INTO v73_pending_auto(path) VALUES(?)',(p['path'],))
+                    except Exception:pass
+            return e
     with ThreadPoolExecutor(max_workers=workers) as pool:
         while order and not t.SCAN_CANCEL.is_set():
             batch=[];fresh=any(work[k][0]['path'] in priority for k in order)
@@ -299,7 +312,9 @@ def maintenance(stop):
     if stop.wait(30):return
     while not stop.is_set():
         try:
-            if m.config() and t.settings()['enabled']:reconcile_due()
+            if m.config() and t.settings()['enabled']:
+                reconcile_due()
+                m.v131.reconcile_monitoring()
         except Exception:pass
         stop.wait(120)
 

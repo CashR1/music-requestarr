@@ -126,7 +126,7 @@ def retry_preview(body:dict,req:Request):
         r=c.execute("SELECT body FROM v72_plans WHERE id=? AND state='done'",(job['body']['plan'],)).fetchone()
         if not r:m.err(409,'Retry selection expired. Open Library Fixes again.')
         data=json.loads(r[0]);items=data.get('retry',[]);plans=[]
-        if data.get('summary',{}).get('repair_revision')!=130:m.err(409,'Old repair policy. Scan and select the files again.')
+        if data.get('summary',{}).get('repair_revision')!=131:m.err(409,'Old repair policy. Scan and select the files again.')
         for p in items:
             try:
                 if t.signature(t.safe_file(p['path']))!=p['signature']:continue

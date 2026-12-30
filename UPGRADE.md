@@ -1,3 +1,18 @@
+# Upgrade to v0.13.1 from v0.13.0
+
+1. Finish active repair jobs. Back up /data, and snapshot your music dataset before bulk repairs. Check that /data has space for full quarantine backups.
+2. Extract this ZIP over the Git checkout, including hidden .github files. Commit and push and create the v0.13.1 tag. Wait for the Publish container workflow to succeed.
+3. Change only the existing container image to:
+
+       image: ghcr.io/cashr1/music-requestarr:0.13.1
+
+   Keep existing mounts, credentials and Navidrome configuration.
+4. In Automatic Tagger > Singles, review the enabled-by-default collision resolution and repeat-download protection switches. The monitoring protection needs automatic tagging enabled. Restore unwanted monitoring changes in Wanted management.
+5. Run a full preview scan and choose Library Fixes > Missed singles > Repair Singles completely. Inspect Repair history and System Activity. Unknown/unsafe audio stays in review; distinct audio remains in Singles under alternate filenames.
+6. See [feature notes](FEATURES-v0.13.1.md). Draft repair plans made by the prior version need a new selection.
+
+---
+
 # Upgrade to v0.13.0 from v0.12.0
 
 1. Finish active maintenance jobs and back up Requestarr's /data volume. A music dataset snapshot is recommended before bulk tag changes.
