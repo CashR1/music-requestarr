@@ -1,3 +1,18 @@
+# Upgrade to v0.13.2 from v0.13.1
+
+1. Finish active jobs, back up /data and snapshot the music dataset. Keep space for full backups of quarantined duplicates.
+2. Extract this ZIP into your Git checkout, including hidden .github files. Commit and push, and create tag v0.13.2. Wait for the Publish container workflow to succeed.
+3. Change your existing image to:
+
+       image: ghcr.io/cashr1/music-requestarr:0.13.2
+
+   Keep all mounts, credentials, and the existing Navidrome configuration.
+4. On an existing installation, the migration turns off the strict Lidarr queue requirement once and schedules a full index reconciliation, provided Automatic Tagger is enabled. Other settings remain unchanged. Check the Singles switches, automatic application and folder movement; enable them if you want automatic consolidation.
+5. For manual repair, run a full scan and choose Library Fixes > Missed singles > Repair Singles completely. Use the automatic tagger diagnostics for reasons a file stays in review. Unknown releases are not force-moved.
+6. See [feature notes](FEATURES-v0.13.2.md). Rebuild any older pending manual repair plans before applying them.
+
+---
+
 # Upgrade to v0.13.1 from v0.13.0
 
 1. Finish active repair jobs. Back up /data, and snapshot your music dataset before bulk repairs. Check that /data has space for full quarantine backups.

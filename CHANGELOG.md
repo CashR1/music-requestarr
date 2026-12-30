@@ -1,3 +1,12 @@
+# v0.13.2
+
+- Recover already indexed Singles even when signatures are unchanged and previously lost findings are absent.
+- Recognize corroborated one-file release folders with no release type, while protecting known albums, EPs, nested releases, multi-track tags and conflicting catalog evidence.
+- Preserve pending repair retries across metadata-only changes; refresh findings after partial repairs.
+- Switch existing installations to filesystem-first settlement and verification once on upgrade. Strict Lidarr queue protection remains optional.
+- Scope release lookups and repeat-download monitoring to exact Lidarr artists; explain blocked or uncertain decisions.
+- Verify source inode, metadata-change time, size and modification time around repair and collision operations.
+
 # v0.13.1
 
 - Resolve confirmed Singles destination collisions by comparing decoded audio, retaining distinct versions and quarantining identical reimports with verified backups.

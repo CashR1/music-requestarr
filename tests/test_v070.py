@@ -35,7 +35,7 @@ class V070(unittest.TestCase):
         self.assertEqual(v.canonical_genre(['Midwest Emo'],s),'Emo')
         self.assertIsNone(v.canonical_genre(['Emo','Hip-Hop'],s))
         self.assertEqual(self.post('/v7/settings',{'genres':['Rock'],'mappings':{'noise':'Other'}}).status_code,400)
-        self.assertEqual(self.post('/v7/settings',{'enabled':True,'auto_apply':True,'auto_single_move':False}).status_code,409)
+        self.assertEqual(self.post('/v7/settings',{'enabled':True,'auto_apply':True,'auto_single_move':False,'protect_imports':True}).status_code,409)
         self.assertEqual(self.post('/v7/settings',{'genres':['Rock','Emo'],'mappings':{'midwest emo':'Emo'}}).status_code,200)
         d=self.client.get('/api/v7/config-export').json()
         self.assertNotIn('test-secret',str(d));self.assertEqual(d['metadata_engine']['genres'],['Rock','Emo'])
@@ -68,7 +68,7 @@ class V070(unittest.TestCase):
     def test_auto_apply_and_import_protection(self):
         self.setup_portal();root=Path(self.tmp.name)/'music';p=self.fixture(root)
         with patch.dict(os.environ,{'MUSIC_LIBRARY_ROOT':str(root),'MUSIC_LIBRARY_WRITE_ENABLED':'true'}),patch.object(m,'lid',return_value={'totalRecords':1,'records':[]}):
-            self.assertEqual(self.post('/v7/settings',{'enabled':True,'auto_apply':True,'auto_single_move':False}).status_code,200)
+            self.assertEqual(self.post('/v7/settings',{'enabled':True,'auto_apply':True,'auto_single_move':False,'protect_imports':True}).status_code,200)
             v.scan_library(apply=True);self.assertEqual(v.safe_audio_info(p)['tags']['genre'],'Midwest Emo');self.assertGreater(v.state()['deferred'],0)
         with patch.dict(os.environ,{'MUSIC_LIBRARY_ROOT':str(root),'MUSIC_LIBRARY_WRITE_ENABLED':'true'}),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
             v.scan_library(apply=True);info=v.safe_audio_info(p);self.assertEqual(info['tags']['genre'],'Emo');self.assertEqual(info['tags']['artist'],'Test Artist');self.assertTrue(p.exists());self.assertFalse((root/'Test Artist'/'Singles').exists())

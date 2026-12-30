@@ -35,9 +35,9 @@ MAPPING=gr.BUILTIN
 DEFAULT=dict(repair_workers=2,learn_genre_corrections=False,genre_combinations={},enabled=True,auto_apply=False,watch_changes=True,scheduled_scan=False,interval_minutes=60,full_scan_schedule=False,full_scan_hours=24,repair_window=False,repair_start_hour=0,repair_end_hour=6,backup_mode="none",mapping_version=1,missing_genre=True,missing_title_album=True,missing_title=False,missing_album=True,genre_strip_unresolved=True,genre_auto_context=True,genre_enrichment=True,genre_from_library=True,autofix_genre=True,autofix_missing_genre=True,autofix_artist=True,autofix_albumartist=True,autofix_extra_fields=True,autofix_remove_mbid=True,autofix_title_cleanup=True,
  artist=True,albumartist=True,extra_fields=True,remove_mbid=True,genre=True,genre_from_artist=True,album_genre_consistency=True,title_cleanup=False,
  singles=True,singles_metadata=True,singles_identity=True,singles_folder=True,auto_singles=True,autofix_singles_identity=True,auto_single_move=True,duplicates=False,corrupt=True,quality=False,missing_art=False,
- protect_imports=True,nav_rescan=True,min_bitrate=192,settle_minutes=15,genres=GENRES,mappings=MAPPING,
+ protect_imports=False,nav_rescan=True,min_bitrate=192,settle_minutes=15,genres=GENRES,mappings=MAPPING,
  artwork_local=True,artwork_deezer=True,artwork_fanart=True,artwork_caa=True)
-DEFAULT.update(resolve_single_collisions=True,protect_single_downloads=True,metadata_checks=True,singles_aliases=True,prioritize_imports=True,genre_wait_minutes=10,restore_album_singles=True,autofix_restore_album_singles=True,split_albums=True,autofix_split_albums=True,remove_album_ids=False,autofix_remove_album_ids=False,empty_folders=True,auto_empty_folders=True,cleanup_sidecars=True)
+DEFAULT.update(single_folder_heuristic=True,resolve_single_collisions=True,protect_single_downloads=True,metadata_checks=True,singles_aliases=True,prioritize_imports=True,genre_wait_minutes=10,restore_album_singles=True,autofix_restore_album_singles=True,split_albums=True,autofix_split_albums=True,remove_album_ids=False,autofix_remove_album_ids=False,empty_folders=True,auto_empty_folders=True,cleanup_sidecars=True)
 DEFAULT.update({k:True for flag in v78.META_FLAGS for k in (flag,'autofix_'+flag)})
 # Existing settings are respected; old custom grouping is superseded by a fresh index.
 JOB_LOCK=threading.RLock()
@@ -178,6 +178,10 @@ def signature(p):
     stamp=v.stat_sig(p)
     return [str(stamp[0]),str(stamp[1])]
 
+def file_identity(p):
+    st=p.stat()
+    return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_nlink
+
 def safe_audio_info(p):
     from mutagen import File
     f=File(p,easy=True)
@@ -261,7 +265,9 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
         dismissed=set(dismissal_rows);rediscovered=set()
         manual_locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
         move_history=m.v11.provenance(c);genre_memory=m.v11.genre_memory(c)
-        release_evidence,_=m.v131.history(c)
+        release_evidence,prior_moves=m.v131.history(c)
+        prior_sources={r["path"] for r in prior_moves.values()}
+        dirty={r[0] for r in c.execute("SELECT path FROM v132_dirty")}
         rules=m.v12auto.rules(c);retries=m.v12auto.retry_rows(c)
         genre_wait={p:(json.loads(sig),since) for p,sig,since in c.execute('SELECT path,signature,since FROM v12_wait_genre')}
         attempted={r[0] for r in c.execute('SELECT artist FROM v73_genre_attempt WHERE expires>?',(m.now(),))}
@@ -341,7 +347,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
                 if not os.access(p,os.R_OK):raise PermissionError('File is not readable')
                 info=dict(old[rel]) if rel in old else None
                 if info and 'extra' in info:info['extra']=[k for k in info['extra'] if artist_extra(k)]
-                if full or not info or info.get('signature')!=stamp or (not info.get('error') and info.get('singles_identity',{}).get('version')!=v78.INDEX_VERSION):
+                if full or rel in dirty or (rel in prior_sources and len(Path(rel).parts)==3) or not info or info.get('signature')!=stamp or (not info.get('error') and info.get('singles_identity',{}).get('version')!=v78.INDEX_VERSION):
                     if not info or info.get('signature')!=stamp:changed_paths.add(rel)
                     info=current_info(p);stats['changed']+=1
                     if not info.get('error'):info.setdefault('singles_identity',{'version':v78.INDEX_VERSION,'group':[]})
@@ -361,10 +367,10 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
         hints,hint_sources=m.v73.library_hints(scan_rows,s)
         unresolved_artists=set()
         issues=[x for x in old_issues if target and Path(x['path']).parts[0] not in target];dups=defaultdict(list);planned=[];new_unknown=set();resolved_genres=set()
-        analyzed=0
+        analyzed=0;single_decisions={};folder_catalogs={}
         local_evidence=m.v76.genre_context(((rel,info.get('values',{}).get('genre',[])) for rel,info in scan_rows.items() if not info.get('error')),s) if s['genre_from_library'] else {}
         for path,info in scan_rows.items():m.v131.apply_evidence(path,info,release_evidence)
-        catalog_index=release11.catalog_index() if any(release11.release_groups(i) for i in scan_rows.values()) else {}
+        catalog_index=release11.catalog_index({Path(p).parts[0] for p,i in scan_rows.items() if release11.release_groups(i) and not release11.singles_folder(p)})
         release_rows=defaultdict(list)
         for path,info in scan_rows.items():
             release11.catalog_hint(info,catalog_index)
@@ -432,12 +438,23 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
                 inside_singles=release11.singles_folder(rel,s['singles_aliases'])
                 tagged_single=t.get('album','').strip().casefold()=='singles'
                 siblings=release_rows.get(release11.scope(rel),[info])
-                classification=release11.classify(rel,info,siblings,s['singles_aliases'])
+                if len(siblings)==1 and not release11.release_types(info) and not inside_singles:info['nested_release']=not singleton(p)
+                classification=release11.classify(rel,info,siblings,s['singles_aliases'],s['single_folder_heuristic'])
+                if classification=='single' and not inside_singles and not release11.release_types(info):
+                    # Only provisional one-file matches need this extra scoped check.
+                    # Bound remote reads on a full scan; repair validation repeats it.
+                    artist=parts[0]
+                    if artist not in folder_catalogs and len(folder_catalogs)<20:
+                        folder_catalogs[artist]=release11.catalog_index([artist])
+                    release11.folder_catalog_hint(rel,info,folder_catalogs.get(artist,{}))
+                    classification=release11.classify(rel,info,siblings,s['singles_aliases'],s['single_folder_heuristic'])
                 confirmed=classification=='single'
                 if s['singles'] and rel in changed_paths and not refresh and (classification!='album' or tagged_single):
                     activity.append(('release decision',rel,{'message':classification+': '+(', '.join(sorted(release11.release_types(info))) or 'no verified release type'),'release_groups':sorted(release11.release_groups(info)),'catalog':info.get('catalog_release'),'album':t.get('album','')}))
                 one_file=bool(s['singles_folder'] and confirmed and not canonical_singles and len(parts)==3)
-                collision=bool(one_file and (root/parts[0]/'Singles'/parts[-1]).exists())
+                occupied=bool(len(parts)==3 and not canonical_singles and (root/parts[0]/'Singles'/parts[-1]).is_file())
+                reappeared=bool(rel in prior_sources and occupied)
+                collision=bool(one_file and occupied)
                 wrong_tag=bool(s['singles_metadata'] and confirmed and info['values']['album']!=['Singles'])
                 single_remove=v78.standard_keys(info) if confirmed and s['singles_identity'] else []
                 identity_wrong=bool(s['singles_identity'] and confirmed and (single_remove or info['values']['albumartist']!=[parts[0]] or info['values']['artist']!=[parts[0]]))
@@ -452,12 +469,15 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
                 misplaced_album=inside_singles and classification=='album'
                 unknown_single=classification=='review' and not inside_singles and len(parts)==3 and len(siblings)==1 and not v77.protected_release(info)
                 is_single=s['singles'] and (one_file or wrong_tag or identity_wrong)
-                if s['singles'] and (is_single or tagged_outside or misplaced_album or unknown_single or restore_album):
+                historical_review=reappeared and not confirmed
+                if s['singles'] and (is_single or tagged_outside or misplaced_album or unknown_single or restore_album or historical_review):
                     reasons=[]
                     if wrong_tag:reasons.append('wrong album tag')
                     if identity_wrong:reasons.append('conflicting Singles metadata')
                     if one_file:reasons.append('wrong folder: Singles alias' if inside_singles else 'wrong folder')
                     if collision:reasons.append('Singles destination occupied')
+                    if reappeared:reasons.append('previously consolidated source returned')
+                    if historical_review:reasons.append('conflicting or incomplete release evidence')
                     if restore_album:reasons.append('restore original album folder and tag' if original else 'restore original album tag')
                     elif misplaced_album:reasons.append('album track inside Singles — review original release')
                     elif tagged_outside:reasons.append('tagged outside multi-file folder')
@@ -471,11 +491,20 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
                     elif unknown_single:detail='One file is not proof of a single. Confirm release type before moving.'
                     elif tagged_outside:detail='Release type uncertain; no automatic move or retag.'
                     else:detail=('Remove conflicting album identifiers. ' if identity_wrong else '')+('Confirmed single outside Artist/Singles. ' if one_file else '')+('Album tag must be Singles.' if wrong_tag else '')
+                    if historical_review:detail='A previously moved source returned, but current release evidence is not safe to consolidate. Review the original and Singles copy.'
                     if collision:detail+=' Destination already exists; compare decoded audio, quarantine identical copy or preserve different audio under an alternate name.'
                     ident=v.issue_id('missed singles',rel)
                     if ident in dismissed and (dismissal_rows[ident].get('standard_version')!=v78.INDEX_VERSION or (one_file and inside_singles and not dismissal_rows[ident].get('single_move')) or (collision and (not dismissal_rows[ident].get('single_collision') or dismissal_rows[ident].get('signature')!=info['signature']))):
                         dismissed.discard(ident);rediscovered.add(ident)
-                    issues.append(issue('missed singles',rel,info,detail.strip(),suggested=suggestion,remove=single_remove,single_collision=collision,single_reason='wrong folder and album tag' if set(reasons)=={'wrong folder','wrong album tag'} else ' + '.join(reasons),single_move=one_file,single_wrong_tag=wrong_tag,single_group=identity_wrong,restore_album=bool(restore_album),restore_destination=original[0] if original else '',review_single=not confirmed and not restore_album,standard_version=v78.INDEX_VERSION))
+                    issues.append(issue('missed singles',rel,info,detail.strip(),suggested=suggestion,remove=single_remove,single_collision=collision,reappeared=reappeared,single_reason='wrong folder and album tag' if set(reasons)=={'wrong folder','wrong album tag'} else ' + '.join(reasons),single_move=one_file,single_wrong_tag=wrong_tag,single_group=identity_wrong,restore_album=bool(restore_album),restore_destination=original[0] if original else '',review_single=not confirmed and not restore_album,standard_version=v78.INDEX_VERSION))
+                if len(parts)==3 and not canonical_singles and (len(siblings)==1 or reappeared or confirmed):
+                    action='protected' if classification=='album' else 'review' if not confirmed else 'eligible' if (one_file or wrong_tag or identity_wrong) else 'clean'
+                    if not s['singles']:action='disabled'
+                    elif v.issue_id('missed singles',rel) in dismissed:action='blocked'
+                    elif m.v12auto.effective(rel,rules).get('exclude') or m.v12auto.effective(rel,rules).get('singles') is False:action='blocked'
+                    elif confirmed and one_file and (m.v12auto.effective(rel,rules).get('move') is False or not s['auto_single_move']):action='blocked'
+                    elif confirmed and manual_locks.get(rel,{}).get('album','Singles')!='Singles':action='blocked'
+                    single_decisions[rel]={'path':rel,'classification':classification,'types':sorted(release11.release_types(info)),'catalog':info.get('catalog_release'),'collision':occupied,'reappeared':reappeared,'action':action,'checked':m.now()}
                 genre_mismatch=bool(s['album_genre_consistency'] and preferred and t['genre'] and t['genre']!=preferred and not manual_locks.get(rel,{}).get('genre') and not release11.singles_folder(rel,s['singles_aliases']))
                 genre_kind='missing genres' if not any(x.strip() for x in info['values']['genre']) else 'incorrect genres'
                 genre_enabled=s['missing_genre'] if genre_kind=='missing genres' else s['genre']
@@ -514,7 +543,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
                     if info['values']['genre']!=[rule['genre']]:edits['genre']=rule['genre']
                     strip_genre=False
                 restore_auto=bool(restore_album and s['singles'] and s['autofix_restore_album_singles'] and v.issue_id('missed singles',rel) not in dismissed and only not in ('genre','metadata') and manual_locks.get(rel,{}).get('album','Singles')=='Singles')
-                if apply and (not new_only or rel in changed_paths or rel in pending_auto or rel in pending_genre or restore_auto) and (edits or remove or strip_genre or restore_auto or is_single and (s['auto_singles'] or s['autofix_singles_identity'] or s['auto_single_move'])) and (not only or only in ('all','genre','metadata','singles')):
+                if apply and (not new_only or rel in changed_paths or rel in pending_auto or rel in pending_genre or rel in dirty or rel in retries or restore_auto or is_single and confirmed) and (edits or remove or strip_genre or restore_auto or is_single and (s['auto_singles'] or s['autofix_singles_identity'] or s['auto_single_move'])) and (not only or only in ('all','genre','metadata','singles')):
                     if only=='genre':edits={k:x for k,x in edits.items() if k=='genre'};remove=[]
                     elif only=='metadata':edits={k:x for k,x in edits.items() if k!='genre'};strip_genre=False
                     elif only=='singles':edits={};remove=[];strip_genre=False
@@ -577,14 +606,24 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
             prev_issues={x['id']:x for x in old_issues};new_issues={x['id']:x for x in issues}
             c.executemany('DELETE FROM v7_issues WHERE id=?',[(k,) for k in prev_issues.keys()-new_issues.keys()])
             c.executemany('INSERT INTO v7_issues VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',[(k,json.dumps(x)) for k,x in new_issues.items() if prev_issues.get(k)!=x])
-            if not apply and not refresh and old and s['auto_apply'] and s['watch_changes']:
-                c.executemany('INSERT OR IGNORE INTO v73_pending_auto(path) VALUES(?)',[(k,) for k in changed_paths if k in found])
+            if not apply and s['auto_apply'] and s['enabled']:
+                auto_singles={x['path'] for x in issues if x['kind']=='missed singles' and not x.get('review_single') and x['id'] not in dismissed and (not target or Path(x['path']).parts[0] in target) and not m.v12auto.effective(x['path'],rules).get('exclude') and m.v12auto.effective(x['path'],rules).get('singles') is not False and ((x.get('single_move') and s['auto_single_move'] and m.v12auto.effective(x['path'],rules).get('move') is not False) or x.get('single_wrong_tag') and s['auto_singles'] or x.get('single_group') and s['autofix_singles_identity']) and manual_locks.get(x['path'],{}).get('album','Singles')=='Singles'}
+                changes=changed_paths if not refresh and old and s['watch_changes'] else set()
+                c.executemany('INSERT OR IGNORE INTO v73_pending_auto(path) VALUES(?)',[(k,) for k in changes|auto_singles if k in found])
+            c.executemany('DELETE FROM v132_dirty WHERE path=?',[(k,) for k in dirty if not uncertain(k) and (not target or Path(k).parts[0] in target)])
+            # Remove stale decisions from this scan scope, then record refreshed ones.
+            prior_decisions=[p for p, in c.execute('SELECT path FROM v132_single_decisions')]
+            c.executemany('DELETE FROM v132_single_decisions WHERE path=?',[(p,) for p in prior_decisions if not uncertain(p) and (not target or Path(p).parts[0] in target) and p not in single_decisions])
+            c.executemany('INSERT OR REPLACE INTO v132_single_decisions VALUES(?,?)',[(p,json.dumps(d)) for p,d in single_decisions.items()])
             c.executemany('INSERT OR IGNORE INTO v73_pending_genre(path) VALUES(?)',[(k,) for k in new_unknown])
             c.executemany('DELETE FROM v73_pending_genre WHERE path=?',[(k,) for k in pending_genre if (k in resolved_genres and k not in new_unknown and apply) or k not in found and not uncertain(k)])
-            if apply and new_only:
+            if apply:
                 c.executemany('INSERT OR IGNORE INTO v73_pending_auto(path) VALUES(?)',[(p['path'],) for p in planned])
                 planned_paths={p['path'] for p in planned}
-                c.executemany('DELETE FROM v73_pending_auto WHERE path=?',[(k,) for k in pending_auto if k not in planned_paths and not uncertain(k) and (not target or Path(k).parts[0] in target)])
+                if only in (None,'all'):
+                    resolved=[(k,) for k in pending_auto|set(retries) if k not in planned_paths and not uncertain(k) and (not target or Path(k).parts[0] in target)]
+                    c.executemany('DELETE FROM v73_pending_auto WHERE path=?',resolved)
+                    c.executemany('DELETE FROM v12_retries WHERE path=?',resolved)
         if activity:m.v74.events(activity);activity.clear()
         if s['genre_enrichment'] and s['genre_from_artist']:
             m.v73.queue_enrichment(unresolved_artists)
@@ -612,7 +651,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
                         m.v8.cleanup_one(row,'automatic tagger');stats['folders_removed']=stats.get('folders_removed',0)+1
                     except Exception as e:
                         if 'Lidarr queue' in str(getattr(e,'detail',e)):break
-            if stats['repaired']:
+            if stats['repaired'] or stats.get('partial_metadata'):
                 # Keep original scan metrics while refreshing issue records after writes.
                 stats.update(phase='Refreshing repaired files',phase_total=None);progress(True)
                 try:
@@ -624,7 +663,8 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
             stats['issues']=count_issues();stats['counts']=issue_counts()
         if not refresh and stats['status']=='complete':
             m.v13.finish_import_scan(changed_paths,found,planned)
-        if full and stats['status']=='complete':put('v7_runtime','last-full',{'ts':m.now()})
+        if full and stats['status']=='complete':
+            put('v7_runtime','last-full',{'ts':m.now()});m.v132.complete_full()
         stats.update(phase='Finished',finished=m.now(),current='',elapsed=m.now()-start,phase_total=None)
         return stats
     except Exception as e:
@@ -671,7 +711,8 @@ def validate_changes(changes,editor=False):
     return changes
 
 def inspect_plan(body):
-    p=safe_file(body.get('path'));info=current_info(p)
+    p=safe_file(body.get('path'));identity=file_identity(p);info=current_info(p)
+    if file_identity(p)!=identity:m.err(409,'Source changed during metadata inspection.')
     rel=p.relative_to(v.music_root());m.v131.live_evidence(str(rel),info)
     if info.get('error') or p.suffix.lower() not in v.REPAIRABLE:m.err(409,'File format or headers do not support safe metadata edits.')
     signature=body.get('signature')
@@ -702,13 +743,18 @@ def inspect_plan(body):
     tagged=info.get('tags',{}).get('album','').casefold()=='singles'
     restoration=body.get('restore_album') is True
     single_group=body.get('single_group') is True or (move and conf['singles_identity'] and not restoration)
-    restore_destination=''
+    restore_destination='';single_proof=''
     if single_group or move or restoration:
         if len(rel.parts)<3:m.err(409,'Release folder unavailable.')
-        # Single-track proof comes from release metadata, not the number of files.
-        release11.catalog_hint(info,release11.catalog_index() if release11.release_groups(info) else {})
+        # Verify release metadata and current folder evidence again before writing.
+        release11.catalog_hint(info,release11.catalog_index([rel.parts[0]]) if release11.release_groups(info) else {})
         siblings=[info] if inside or singleton(p) else release11.read_scope(rel,v.music_root(),lambda f:m.v131.live_evidence(str(f.relative_to(v.music_root())),current_info(f)),v.AUDIO)
-        classification=release11.classify(rel,info,siblings,conf['singles_aliases'])
+        if not inside and not singleton(p):info['nested_release']=True
+        classification=release11.classify(rel,info,siblings,conf['singles_aliases'],conf['single_folder_heuristic'])
+        if classification=='single' and not inside and not release11.release_types(info) and not release11.singles_folder(rel,conf['singles_aliases']):
+            release11.folder_catalog_hint(rel,info,release11.catalog_index([rel.parts[0]]))
+            classification=release11.classify(rel,info,siblings,conf['singles_aliases'],conf['single_folder_heuristic'])
+        if classification=='single' and not inside and not release11.singles_folder(rel,conf['singles_aliases']) and not release11.release_types(info):single_proof='standalone folder corroborated'
         if restoration:
             expected=release11.restore_title(rel,info,siblings,conf['singles_aliases'])
             if move and inside:
@@ -747,7 +793,7 @@ def inspect_plan(body):
         raw=File(p)
         for key in remove:
             if key in raw:info['values']['Removed: '+key]=v77._text(raw[key])
-    return {'path':str(rel),'signature':info['signature'],'current':info['tags'],'current_values':info['values'],'changes':changes,'remove':remove,'move':move,'destination':str(dest.relative_to(v.music_root())),'learn_genre':learn,'learn_values':learn_values,'editor':editor,'clear':clear,'raw_edits':raw_edits,'single_group':single_group,'split_album':split_album,'restore_album':restoration,'restore_destination':restore_destination,'group_value':None,'release_groups':sorted(release11.release_groups(info))}
+    return {'path':str(rel),'signature':info['signature'],'source_identity':identity,'current':info['tags'],'current_values':info['values'],'changes':changes,'remove':remove,'move':move,'destination':str(dest.relative_to(v.music_root())),'learn_genre':learn,'learn_values':learn_values,'editor':editor,'clear':clear,'raw_edits':raw_edits,'single_group':single_group,'split_album':split_album,'restore_album':restoration,'restore_destination':restore_destination,'group_value':None,'single_proof':single_proof,'release_groups':sorted(release11.release_groups(info))}
 
 def digest_file(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -755,7 +801,11 @@ def digest_file(path):
 def mark_changed(rel,dest=None,verified=None):
     with m.db() as c:
         for x in set([rel,dest or rel]):
-            c.execute('DELETE FROM v7_files WHERE path=?',(x,));c.execute('DELETE FROM v73_pending_auto WHERE path=?',(x,));c.execute('DELETE FROM v73_pending_genre WHERE path=?',(x,));c.execute("DELETE FROM v7_issues WHERE json_extract(body,'$.path')=?",(x,))
+            c.execute('DELETE FROM v7_files WHERE path=?',(x,));c.execute('DELETE FROM v73_pending_auto WHERE path=?',(x,));c.execute('DELETE FROM v73_pending_genre WHERE path=?',(x,))
+            # Retain unrelated findings for an in-place edit until rechecking.
+            if verified is None or (dest is not None and rel!=dest):
+                c.execute("DELETE FROM v7_issues WHERE json_extract(body,'$.path')=?",(x,))
+        m.v132.mark_dirty(c,rel,dest)
 
         if verified is not None:c.execute('INSERT INTO v7_files(path,body) VALUES(?,?)',(dest or rel,json.dumps(verified,ensure_ascii=False)))
 
@@ -763,7 +813,7 @@ def repair(body,actor,manual=True):
     from mutagen import File
     plan=inspect_plan(body)
     if body.get('signature')!=plan['signature']:m.err(409,'Preview the current file first.')
-    p=safe_file(plan['path']);guard(p,initial=True);fileops.check_parent(p);dest=v.safe_path(plan['destination']);rid=uuid.uuid4().hex
+    p=safe_file(plan['path']);source_identity=tuple(plan['source_identity']);guard(p,initial=True);fileops.check_parent(p);dest=v.safe_path(plan['destination']);rid=uuid.uuid4().hex
     if plan['move'] and not plan.get('restore_album') and dest.exists():
         if not settings()['resolve_single_collisions']:m.err(409,'Destination exists. Review duplicate first.')
         dest,kind,keep_stamp=m.v131.collision_target(p,dest,plan)
@@ -796,7 +846,7 @@ def repair(body,actor,manual=True):
         if backup:record['backup_bytes']=backup.stat().st_size
         stage='preparing temporary audio copy';live(stage)
         record['permissions']=fileops.copy_file(p,tmp)
-        if (mode=='full' and digest_file(tmp)!=record['backup_sha256']) or signature(p)!=plan['signature']:raise ValueError('Backup integrity or source verification failed.')
+        if (mode=='full' and digest_file(tmp)!=record['backup_sha256']) or signature(p)!=plan['signature'] or file_identity(p)!=source_identity:raise ValueError('Backup integrity or source verification failed.')
         put('v7_repairs',rid,record)
         stage='editing temporary audio metadata';live(stage)
         raw=File(tmp)
@@ -827,15 +877,16 @@ def repair(body,actor,manual=True):
         record['permissions'].update(fileops.replacement_info(p,tmp))
         if record['permissions'].get('acl_compatible') and int(record['permissions']['replacement_mode'],8)&0o077&~int(record['permissions']['source_mode'],8):
             raise fileops.OperationError('verifying access to the edited file',PermissionError(1,'Refusing to broaden file permissions'))
-        if signature(p)!=plan['signature']:raise ValueError('Original changed during repair.')
+        if signature(p)!=plan['signature'] or file_identity(p)!=source_identity:raise ValueError('Original changed during repair.')
         guard(p)
         if plan['move'] and settings()['protect_imports']:m.v12auto.import_guard(dest.parent)
-        if signature(p)!=plan['signature']:raise ValueError('Original changed before publication.')
+        if signature(p)!=plan['signature'] or file_identity(p)!=source_identity:raise ValueError('Original changed before publication.')
         stage='publishing verified audio';live(stage)
         if dest==p:fileops.operation('replacing the original audio file',os.replace,tmp,p)
         else:
             fileops.operation('creating release folder',dest.parent.mkdir,exist_ok=True)
             if dest.parent.is_symlink():raise ValueError('Unsafe destination')
+            if file_identity(p)!=source_identity:raise ValueError('Original changed before move.')
             fileops.operation('publishing destination',os.link,tmp,dest)
             try:fileops.operation('removing original after verified move',p.unlink)
             except OSError:
@@ -898,6 +949,7 @@ def repair(body,actor,manual=True):
 def quarantine(body,actor,single_plan=None):
     p=safe_file(body.get('path'));peer=safe_file(body.get('keep'))
     if p==peer:m.err(400,'Choose a different file to keep.')
+    source_identity=file_identity(p);peer_identity=file_identity(peer)
     info=current_info(p);other=current_info(peer)
     if info['signature']!=body.get('signature') or other['signature']!=body.get('keep_signature'):m.err(409,'Duplicate candidate changed.')
     if info.get('error') or other.get('error') or Path(body['path']).parts[0]!=Path(body['keep']).parts[0] or info['tags']['title'].casefold()!=other['tags']['title'].casefold() or abs(info['length']-other['length'])>2:m.err(409,'Files are not matching duplicate candidates.')
@@ -906,14 +958,14 @@ def quarantine(body,actor,single_plan=None):
     record={'id':rid,'path':body['path'],'destination':None,'backup':backup.name,'actor':actor,'status':'prepared','ts':m.now(),'keep':body['keep'],'old_manual':obj('v7_manual',body['path'],{})}
     if single_plan is not None:
         plan=single_plan
-        record.update(single_collision=True,signature=plan['signature'],keep_signature=body['keep_signature'],current_values=plan['current_values'],release_groups=plan.get('release_groups',[]))
+        record.update(single_collision=True,signature=plan['signature'],keep_signature=body['keep_signature'],current_values=plan['current_values'],single_proof=plan.get('single_proof',''),release_groups=plan.get('release_groups',[]))
     if shutil.disk_usage(folder).free<p.stat().st_size*2:m.err(409,'Not enough backup space.')
     fileops.copy_file(p,backup);record['backup_sha256']=digest_file(backup);record['backup_mode']='full';record['backup_bytes']=backup.stat().st_size
     if digest_file(p)!=record['backup_sha256']:m.err(409,'Backup verification failed; source retained.')
     put('v7_repairs',rid,record)
-    if signature(p)!=info['signature'] or signature(peer)!=other['signature']:m.err(409,'File changed during backup. No file removed.')
+    if signature(p)!=info['signature'] or signature(peer)!=other['signature'] or file_identity(p)!=source_identity or file_identity(peer)!=peer_identity:m.err(409,'File changed during backup. No file removed.')
     guard(p);guard(peer)
-    if signature(p)!=info['signature'] or signature(peer)!=other['signature']:m.err(409,'File changed before quarantine. No file removed.')
+    if signature(p)!=info['signature'] or signature(peer)!=other['signature'] or file_identity(p)!=source_identity or file_identity(peer)!=peer_identity:m.err(409,'File changed before quarantine. No file removed.')
     p.unlink();record['status']='quarantined';put('v7_repairs',rid,record);mark_changed(body['path']);m.v12auto.clear_retry(body['path']);v.audit(actor,'duplicate quarantined',body['path']);put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()});return record
 
 def undo_repair(ident,actor):
@@ -1015,7 +1067,7 @@ def process_job():
     finally:SCAN_CANCEL.clear();v.SCAN_LOCK.release();WORK_LOCK.release()
 
 def maintenance(stop):
-    m.v131.migrate()
+    m.v131.migrate();m.v132.migrate()
     # The old persisted repair plans used a different Singles identity policy.
     # Consuming them under the new engine would silently change their meaning.
     with m.db() as c:
@@ -1076,9 +1128,12 @@ def issues(req:Request,kind:str='',q:str='',offset:int=0):
 @m.app.get('/api/v7/file')
 def file_info(req:Request,path:str):
     m.who(req,True);p=safe_file(path)
-    info=current_info(p);parts=Path(path).parts
+    info=current_info(p);parts=Path(path).parts;conf=settings()
+    m.v131.live_evidence(path,info)
+    if len(parts)>=3 and release11.release_groups(info):release11.catalog_hint(info,release11.catalog_index([parts[0]]))
     rows=release11.read_scope(path,v.music_root(),current_info,v.AUDIO) if len(parts)>=3 and parts[1].casefold()!='singles' and not singleton(p) else [info]
-    return info|{'path':path,'single_candidate':release11.classify(path,info,rows,settings()['singles_aliases'])=='single' and len(parts)==3 and parts[1].casefold()!='singles','manual':obj('v7_manual',path,{}) or {},'repairable':p.suffix.lower() in v.REPAIRABLE}
+    info['nested_release']=not singleton(p)
+    return info|{'path':path,'single_candidate':release11.classify(path,info,rows,conf['singles_aliases'],conf['single_folder_heuristic'])=='single' and len(parts)==3 and parts[1].casefold()!='singles','manual':obj('v7_manual',path,{}) or {},'repairable':p.suffix.lower() in v.REPAIRABLE}
 
 @m.app.get('/api/v7/files')
 def browse(req:Request,path:str='',offset:int=0,q:str=''):

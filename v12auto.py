@@ -191,6 +191,7 @@ def record_failure(plan,e):
         attempts=row[0]+1 if row and row[1]==sig else 1
         due=m.now()+min(86400,base*2**min(attempts-1,5))
         c.execute('INSERT OR REPLACE INTO v12_retries VALUES(?,?,?,?,?,?)',(p,sig,attempts,due,kind,msg))
+        c.execute('INSERT OR IGNORE INTO v73_pending_auto VALUES(?)',(p,))
     t.log_deferred(p,msg)
     return kind,msg
 
@@ -221,7 +222,7 @@ def drain(planned,stats,progress,retries,conf,priority=None):
                 if edits or clear:
                     try:
                         t.repair({'path':p['path'],'signature':p['signature'],'changes':edits,'clear':clear},'automatic tagger',manual=False)
-                        p['signature']=t.signature(t.safe_file(p['path']))
+                        p['signature']=t.signature(t.safe_file(p['path']));p['_partial_metadata']=True
                         with m.db() as c:c.execute('INSERT OR IGNORE INTO v73_pending_auto(path) VALUES(?)',(p['path'],))
                     except Exception:pass
             return e
@@ -241,6 +242,7 @@ def drain(planned,stats,progress,retries,conf,priority=None):
                 if result is None:
                     stats['repaired']+=1;permission_streak=0
                 else:
+                    if p.pop('_partial_metadata',False):stats['partial_metadata']=stats.get('partial_metadata',0)+1
                     kind,msg=record_failure(p,result);stats['deferred']+=1;stats['last_deferred']=msg
                     permission_streak=permission_streak+1 if kind=='permission' else 0
                 progress()
@@ -272,7 +274,8 @@ def automation(req:Request):
     with m.db() as c:
         r=retry_rows(c);pending=c.execute('SELECT COUNT(*) FROM v73_pending_auto').fetchone()[0];due=len(pending_due(c));enrich=c.execute('SELECT COUNT(*) FROM v73_pending_genre').fetchone()[0]
         move=c.execute("SELECT COUNT(*) FROM v7_repairs WHERE json_extract(body,'$.move')=1 AND json_extract(body,'$.status')='complete' AND COALESCE(json_extract(body,'$.lidarr_path_review'),'pending')!='recognized'").fetchone()[0]
-    return {'pending':pending,'ready':due,'genre_wait':enrich,'moves_review':move,'active':m.v76.active_repairs(),'retries':[{'path':p,**{k:v for k,v in d.items() if k!='signature'}} for p,d in sorted(r.items(),key=lambda x:x[1]['due'])[:100]],'groups':dict(__import__('collections').Counter(x['kind'] for x in r.values())),'scan':t.state()}
+        diagnostics=m.v132.diagnostics(c)
+    return {'diagnostics':diagnostics,'pending':pending,'ready':due,'genre_wait':enrich,'moves_review':move,'active':m.v76.active_repairs(),'retries':[{'path':p,**{k:v for k,v in d.items() if k!='signature'}} for p,d in sorted(r.items(),key=lambda x:x[1]['due'])[:100]],'groups':dict(__import__('collections').Counter(x['kind'] for x in r.values())),'scan':t.state()}
 
 def reconcile_due():
     """Read-only reconciliation. Never ask Lidarr to search or mutate files."""

@@ -228,7 +228,7 @@ def create_plan(body:dict,req:Request):
     return save_draft(u,summary,plans)
 
 def save_draft(u,summary,plans):
-    summary['repair_revision']=131
+    summary['repair_revision']=132
     if not plans and not summary.get('genre_rule') and not summary.get('genre_rules'):return summary|{'id':None}
     ident=summary['id']
     with m.db() as c:
@@ -267,7 +267,7 @@ def apply(body:dict,req:Request):
         row=c.execute('SELECT * FROM v72_plans WHERE id=?',(ident,)).fetchone()
         if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
         data=json.loads(row['body']);summary=data['summary']
-        if summary['action']=='fix' and summary.get('repair_revision')!=131:m.err(409,'Repair policy changed. Scan and select again.')
+        if summary['action']=='fix' and summary.get('repair_revision')!=132:m.err(409,'Repair policy changed. Scan and select again.')
         if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
         if summary['action']=='fix' and summary['eligible'] and not v.write_enabled():m.err(409,'Music library writes are disabled.')
         queued=m.v76.queued_genres(c) if summary.get('genre_groups') or summary.get('genre_group') else {}
@@ -296,7 +296,7 @@ def run_batch(job):
         if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
         data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
     action=data['summary']['action'];items=data['items'];
-    if action=='fix' and data['summary'].get('repair_revision')!=131:
+    if action=='fix' and data['summary'].get('repair_revision')!=132:
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled' WHERE id=?",(ident,))
         m.err(409,'Old repair plan cancelled. Scan and select again.')
     errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=checked=moved=0;last=0;conf=t.settings();start=time.monotonic()
@@ -393,7 +393,7 @@ def auto_scan_tick(last_probe):
         if c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status')='running' OR (json_extract(body,'$.status')='queued' AND json_extract(body,'$.kind')='scan') LIMIT 1").fetchone():return last_probe
         backlog=bool(c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status')='queued' LIMIT 1").fetchone())
     if backlog:
-        if not (conf['prioritize_imports'] and conf['enabled'] and m.config()):return last_probe
+        if not (conf['prioritize_imports'] and conf['enabled']):return last_probe
         if conf['auto_apply'] and v.write_enabled() and m.v73.repair_allowed(conf) and now-(scan.get('finished') or 0)>=30:
             with m.db() as c:due=m.v12auto.pending_due(c)+m.v12auto.genre_due(c,conf)
             if due:
@@ -414,7 +414,12 @@ def auto_scan_tick(last_probe):
         try:t.job_enqueue('scan','repair refresh',{'full':False,'apply':False,'artists':pending.get('artists')});t.put('v7_runtime','quick-refresh',{'pending':False,'updated':now})
         except m.HTTPException:pass
         return last_probe
-    if not m.config() or not conf['enabled']:return last_probe
+    with m.db() as c:dirty=[p for p, in c.execute('SELECT path FROM v132_dirty')]
+    if dirty and now-(scan.get('finished') or 0)>=(60 if scan.get('status') in ('failed','partial','cancelled') else 5):
+        try:t.job_enqueue('scan','repair refresh',{'full':False,'apply':False,'artists':sorted({Path(p).parts[0] for p in dirty})})
+        except m.HTTPException:pass
+        return last_probe
+    if not conf['enabled']:return last_probe
     elapsed=now-(scan.get('finished') or 0)
     backoff=min(3600,60*2**min(6,scan.get('failure_streak',0))) if scan.get('failure_streak') else 0
     if scan.get('status')=='cancelled':backoff=max(backoff,300)
@@ -430,7 +435,8 @@ def auto_scan_tick(last_probe):
         waiting=[p for p, in c.execute('SELECT path FROM v73_pending_genre')]
     artists=None
     reason=None;full=False;apply=conf['auto_apply'] and v.write_enabled();new_only=True
-    if not scan.get('finished') or not scanned.get('value'):
+    if m.v132.needs_full():reason='Upgrade index reconciliation';full=True
+    elif not scan.get('finished') or not scanned.get('value'):
         reason='Initial library index';apply=False
     elif conf['full_scan_schedule'] and now-last_full>=conf['full_scan_hours']*3600:
         reason='Scheduled full scan';full=True
