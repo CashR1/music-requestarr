@@ -30,9 +30,21 @@ def filter_sql(kind='',q='',s=None):
     meta=[]
     for key,flag in [('artist','artist'),('albumartist','albumartist'),('title','title_cleanup')]:
         if conf[flag]:meta.append("json_extract(body,'$.suggested."+key+"') IS NOT NULL")
-    if conf['extra_fields'] or conf['remove_mbid']:meta.append("json_array_length(json_extract(body,'$.remove'))>0")
-    if conf['missing_title_album']:meta.append("(json_extract(body,'$.tags.title')='' OR json_extract(body,'$.tags.album')='')")
+    for flag,keys in [('extra_fields',t.EXTRA_KEYS),('remove_mbid',t.REMOVE_KEYS)]:
+        if conf[flag]:
+            # Normalize the raw key like the scanner (ID3 TXXX and MP4 freeform).
+            norm="replace(replace(replace(replace(lower(value),'txxx:',''),'----:com.apple.itunes:',''),' ','_'),'-','_')"
+            meta.append("EXISTS (SELECT 1 FROM json_each(json_extract(body,'$.remove')) WHERE "+norm+" IN ("+','.join("'"+k+"'" for k in sorted(keys))+"))")
+    for k in ('title','album'):
+        if conf['missing_'+k]:meta.append("json_extract(body,'$.tags."+k+"')=''")
     clause+=" AND (json_extract(body,'$.kind')!='metadata' OR ("+(' OR '.join(meta) if meta else '0')+"))"
+    singles=[]
+    if conf['singles_identity']:singles.append("json_extract(body,'$.single_group')=1")
+    if conf['singles_metadata']:singles.append("(json_extract(body,'$.single_wrong_tag')=1 OR instr(json_extract(body,'$.single_reason'),'album tag')>0)")
+    if conf['singles_folder']:singles.append("(json_extract(body,'$.single_move')=1 OR instr(json_extract(body,'$.single_reason'),'wrong folder')>0 OR json_extract(body,'$.single_reason')='tagged outside multi-file folder')")
+    # Old records without the reason field remain visible until the preview refresh.
+    singles.append("json_extract(body,'$.single_reason') IS NULL")
+    clause+=" AND (json_extract(body,'$.kind')!='missed singles' OR ("+' OR '.join(singles)+"))"
     return clause,(*active,kind,kind,q[:200].casefold(),q[:200].casefold())
 
 def active_counts(c,s=None):
@@ -48,24 +60,28 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation=''):
     if operation.startswith('singles_') and kind!='missed singles':return None
     if operation.startswith('metadata_') and kind!='metadata':return None
     changes=dict(row.get('suggested') or {});remove=list(row.get('remove') or [])
-    move=False;tags=row.get('tags') or {}
+    move=False;single_group=False;clear=[];tags=row.get('tags') or {}
     if kind in ('incorrect genres','missing genres','inconsistent genres'):
-        if row.get('genre_confidence')=='medium' and not genre:return None
+        if row.get('genre_confidence')=='medium' and not genre and not conf['genre_auto_context']:return None
         if genre and (operation=='genre' or not changes.get('genre')):changes={'genre':genre}
         changes={k:x for k,x in changes.items() if k=='genre' and x in conf['genres']}
+        if not changes and not genre and conf['genre_strip_unresolved'] and conf['genre'] and 'genre' not in (locks or {}) and row.get('suggested_clear')==['genre']:clear=['genre']
     elif kind=='missed singles':
         parts=Path(path).parts
-        if len(parts)!=3:return None
+        if len(parts)<3:return None
         inside=parts[1].casefold()=='singles'
         # Legacy rows are still safe: repair rechecks one-file source + signature.
-        if row.get('single_reason')=='tagged outside multi-file folder':return None
+        if row.get('single_reason')=='tagged outside multi-file folder' and not row.get('single_group'):return None
         move=not inside and move_singles and conf['singles_folder'] and row.get('single_move',True)
+        single_group=bool(conf['singles_identity'] and row.get('single_group'))
         if operation=='singles_tags':move=False;remove=[]
+        if operation=='singles_folder':single_group=False
         if operation=='singles_folder':
             if not move or tags.get('album','').casefold()!='singles':return None
             remove=[]
-        if operation=='singles_both' and not (move or conf['singles_metadata']):return None
+        if operation=='singles_both' and not (move or conf['singles_metadata'] or single_group):return None
         changes={'album':'Singles'}
+        if single_group:changes['albumartist']=parts[0]
         # Do not override administrator's previous explicit artist identities.
         if operation not in ('singles_folder','singles_tags') and conf['artist'] and not (locks or {}).get('artist'):changes['artist']=parts[0]
         if operation not in ('singles_folder','singles_tags') and conf['albumartist'] and not (locks or {}).get('albumartist'):changes['albumartist']=parts[0]
@@ -75,14 +91,14 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation=''):
         if operation=='metadata_normalize':
             # The combined operation always targets only artist identities.
             changes={k:x for k,x in changes.items() if k in ('artist','albumartist')}
-            remove=[k for k in remove if t.artist_extra(k)]
+            remove=[k for k in remove if t.artist_extra(k) and conf['remove_mbid' if t.artist_id(k) else 'extra_fields']]
         elif operation=='metadata_artist':changes={k:x for k,x in changes.items() if k=='artist'};remove=[]
         elif operation=='metadata_albumartist':changes={k:x for k,x in changes.items() if k=='albumartist'};remove=[]
         elif operation=='metadata_cleanup':changes={};
     changes={k:x for k,x in changes.items() if k in t.TAG_KEYS and isinstance(x,str) and x.strip() and len(x)<=300 and not any(ord(c)<32 for c in x) and (k!='genre' or x in conf['genres'])}
-    if kind!='missed singles' and not changes and not remove:return None
-    if kind=='missed singles' and not move and (tags.get('album','').casefold()=='singles' or not conf['singles_metadata']):return None
-    return {'path':path,'signature':sig,'changes':changes,'remove':remove,'move':move,'preserve_artist':operation=='singles_folder','source_ids':[row['id']]}
+    if kind!='missed singles' and not changes and not remove and not clear:return None
+    if kind=='missed singles' and not move and not single_group and (tags.get('album','').casefold()=='singles' or not conf['singles_metadata']):return None
+    return {'path':path,'signature':sig,'changes':changes,'remove':remove,'move':move,'single_group':single_group,'clear':clear,'preserve_artist':operation=='singles_folder','source_ids':[row['id']]}
 
 def selection(body,c,conf):
     kind=body.get('kind','');q=body.get('q','')
@@ -137,8 +153,8 @@ def create_plan(body:dict,req:Request):
         for r in rows:
             if operation=='metadata_normalize':
                 info=indexed.get(r['path'],{});desired=Path(r['path']).parts[0]
-                ch={k:desired for k in ('artist','albumartist') if info.get('values',{}).get(k)!=[desired]}
-                rm=[k for k in info.get('extra',[]) if t.artist_extra(k)]
+                ch={k:desired for k in ('artist','albumartist') if conf[k] and info.get('values',{}).get(k)!=[desired]}
+                rm=[k for k in info.get('extra',[]) if t.artist_extra(k) and conf['remove_mbid' if t.artist_id(k) else 'extra_fields']]
                 p={'path':r['path'],'signature':r['signature'],'changes':ch,'remove':rm,'move':False,'source_ids':[r['id']]} if info and not info.get('error') and r.get('repairable') and (ch or rm) else None
             else:p=inline_plan(r,conf,genre,move,locks.get(r['path'],{}),operation)
             if not p:skipped+=1;continue
@@ -146,13 +162,16 @@ def create_plan(body:dict,req:Request):
             if prior:
                 if p['signature']!=prior['signature'] or any(k in prior['changes'] and prior['changes'][k]!=x for k,x in p['changes'].items()):
                     conflicts.add(p['path']);continue
+                if set(prior.get('clear',[])) & set(p['changes']) or set(p.get('clear',[])) & set(prior['changes']):
+                    conflicts.add(p['path']);continue
+                prior['clear']=sorted(set(prior.get('clear',[])+p.get('clear',[])));prior['single_group']=prior.get('single_group',False) or p.get('single_group',False)
                 prior['changes'].update(p['changes']);prior['remove']=sorted(set(prior['remove']+p['remove']));prior['move']|=p['move'];prior['source_ids']+=p['source_ids']
             else:grouped[p['path']]=p
         plans=[p for k,p in grouped.items() if k not in conflicts]
         skipped=len(rows)-sum(len(p['source_ids']) for p in plans)
     ident=uuid.uuid4().hex
     estimate=m.v73.estimate_backup(plans,conf) if action=='fix' else {'backup_bytes':0,'backup_mode':conf['backup_mode'],'full_backups':0,'metadata_backups':0,'no_backups':0}
-    summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,**estimate,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3],'fast':body.get('fast') is True}
+    summary={'id':ident,'action':action,'selected':len(rows),'eligible':len(plans),'covered':len(rows)-skipped,'skipped':skipped,**estimate,'backup_free':shutil.disk_usage(m.DATA).free if action=='fix' else None,'moves':sum(bool(p.get('move')) for p in plans),'cleared_genres':sum('genre' in p.get('clear',[]) for p in plans),'single_groups':sum(bool(p.get('single_group')) for p in plans),'sample':plans[:3],'fast':body.get('fast') is True}
     if action=='fix' and body.get('learn_genre') is True:
         with m.db() as c:
             sources={path:json.loads(raw or '[]') for path,raw in c.execute("SELECT path,json_extract(body,'$.values.genre') FROM v7_files")}

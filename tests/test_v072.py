@@ -27,6 +27,7 @@ class InlineFixTest(unittest.TestCase):
         self.setup_portal();root=Path(self.tmp.name)/'music'
         for path in ['A/Release/Track.mp3','B/Release/Tagged.mp3','C/Singles/Track.mp3','C/Singles/Tagged.mp3','D/Album/Tagged.mp3','D/Album/Track.mp3']:self.file(root,path)
         with patch.dict(os.environ,self.env(root)),patch.object(v,'current_info',side_effect=self.info):
+            self.post('/v7/settings',{'singles_identity':False})
             v.scan_library();rows=self.client.get('/api/v7/issues?kind=missed%20singles').json()['rows'];d={r['path']:r for r in rows}
             self.assertEqual(d['A/Release/Track.mp3']['single_reason'],'wrong folder and album tag')
             self.assertEqual(d['B/Release/Tagged.mp3']['single_reason'],'wrong folder')
@@ -42,6 +43,7 @@ class InlineFixTest(unittest.TestCase):
         for i in range(61):self.file(root,f'A/Release {i}/Mapped {i}.mp3')
         self.file(root,'B/Unknown/Unknown.mp3')
         with patch.dict(os.environ,self.env(root)),patch.object(v,'current_info',side_effect=self.info):
+            self.post('/v7/settings',{'genre_strip_unresolved':False})
             v.scan_library();d=self.client.get('/api/v7/issues?kind=incorrect%20genres').json();self.assertEqual(d['total'],62);self.assertEqual(len(d['rows']),30)
             exclude=d['rows'][0]['id']
             p=self.make_plan({'all':True,'kind':'incorrect genres','exclude':[exclude]})

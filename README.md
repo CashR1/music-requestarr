@@ -1,4 +1,4 @@
-# Music Requestarr v0.7.6
+# Music Requestarr v0.7.7
 
 **Native metadata engine and artwork manager.** Read [V0.7 features and limits](FEATURES-v0.7.md) and [upgrade instructions](UPGRADE.md) before deployment. Incremental watching defaults on; preview scanning works with a read-only music mount. Tag-only repairs default to no permanent backup; see the backup policy. Stop the old Music Tagger before enabling writes.
 
@@ -8,12 +8,16 @@
 
 Search for an artist, request the entire eligible discography, and keep future releases monitored. Listeners use their existing Navidrome accounts; administrators control access, quotas and approvals. The interface uses paper-and-ink styling, an editorial grid, configurable accents, ASCII-inspired styling and 300 locally generated abstract artworks.
 
-**Status:** v0.7.6 alpha. See [V0.7.6 features](FEATURES-v0.7.6.md) and [upgrade instructions](UPGRADE.md). Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
+**Status:** v0.7.7 alpha. See [V0.7.7 features](FEATURES-v0.7.7.md) and [upgrade instructions](UPGRADE.md). Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
 
 ![v0.1 Discover screen with demonstration data](docs/discover.png)
 
 [First-run setup preview](docs/setup.png)
 
+
+## What's new in v0.7.7
+
+Correct already-tagged split Singles albums without moving files or changing track numbering. A private stable album grouping tag preserves original MusicBrainz release IDs; configure Navidrome once using [the included example](navidrome-singles.example.toml). Resolve genres from other tracks by the same artist when evidence is strong; clear uncertain invalid genres for later review, and independently configure metadata issue detection and automatic fixes. See [V0.7.7 features and limits](FEATURES-v0.7.7.md).
 
 ## What's new in v0.7.6
 

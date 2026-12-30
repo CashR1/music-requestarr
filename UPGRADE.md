@@ -1,3 +1,29 @@
+# Upgrade from v0.7.6 to v0.7.7
+
+1. Extract the ZIP over the existing repository, preserving .git. Commit, push, create v0.7.7 and wait for CI/GHCR publishing. Keep the existing TrueNAS YAML, /data volume, /music mount, UID, ACL, API keys and write settings. Change only the image:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.7.7
+   ```
+
+2. Wait for the app to start. Open Automatic Tagger > Library Fixes configuration. Enable Split Singles album identity, keep automatic folder moves **off** and disable Singles folder placement detection if you only want album grouping. Missing track title is off by default; configure the individual metadata checks and genre resolution switches.
+3. Run Preview scan once. The first upgraded scan rereads audio metadata to build the additional identity fields, even when unchanged. It does not edit files. Existing artist/album/genre metadata checks remain configurable. Existing library tracks are not automatically swept merely by upgrading.
+4. In Library Fixes > Missed singles, use Consolidate Singles album (no move) for a representative artist first. Confirm the write and check Job Queue. It writes REQUESTARR_ALBUMID to each confirmed single while preserving its original MusicBrainz IDs, dates, filenames and track/disc numbers. Check a normal album is unchanged. Then repeat the action for all matching artists.
+5. To make Navidrome use the new identity, back up its database, then merge the following into its existing navidrome.toml (do not replace the rest of the configuration):
+
+   ```toml
+   Tags.requestarr_albumid.Aliases = ['REQUESTARR_ALBUMID']
+   PID.Album = 'requestarr_albumid|musicbrainz_albumid|albumartistid,album,albumversion'
+   ```
+
+   This is the current Navidrome 0.65+ default album PID fallback with the new tag prepended. Preserve your exact existing fallback if different, including releasedate if your existing library uses it. Do not change PID.Track. Older Navidrome versions that do not support custom tags/PIDs must be upgraded to a compatible version. If using a per-library Album grouping override (including retained pre-0.65 defaults), prepend requestarr_albumid| to that exact custom specification in Settings > Libraries, or use the global setting if its fallback is identical. See https://navidrome.org/docs/usage/configuration/persistent-ids/ and https://navidrome.org/docs/usage/configuration/custom-tags/. Restart Navidrome after changing its TOML, and perform a full rescan if needed. Validate that the library uses the new expression before treating Requestarr's grouping repair as fully applied in Navidrome. Merging albums can consolidate album ratings/favourites; original files and track identifiers are retained.
+6. In Automatic Tagger > Genre distribution & corrections, review Resolve or clear all. It works across all matching pages and uses the per-track artist/album baseline before clearing unresolved nonempty invalid tags. With tag-only backup policy None these changes cannot be undone from Requestarr, though logs record the previous values. Disable Clear unresolved nonempty genres if you prefer review-only. Cleared tracks can be assigned a new approved genre in Missing genres. Enable Apply safe metadata rules automatically for newly imported files.
+7. For automatic normalization of additional artist tags, keep Normalize artist, Normalize album artist, Extra artist / album artist aliases, and Artist-specific MusicBrainz IDs enabled with their auto-fix switches. Use the existing library-wide Normalize artist action for older findings. Do not delete canonical Album Artist or original release IDs.
+
+No separate Music Tagger is required. No track renumbering is added. Optional physical file moves can disrupt Lidarr tracking; do not enable them unless you intend to reorganize the library and have checked how Lidarr tracks the affected release. Use the tag-only method in this upgrade.
+
+---
+
 # Upgrade from v0.7.5 to v0.7.6
 
 1. Extract the source ZIP over the repository, preserving .git. Commit, push and publish tag v0.7.6. Wait for CI and GHCR publishing.

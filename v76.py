@@ -9,6 +9,7 @@ import v7 as t
 import v72
 import v74
 import genre_rules as gr
+import v77
 
 STATE_LOCK=threading.RLock()
 INFLIGHT={}
@@ -106,19 +107,29 @@ def genre_index(conf,c):
     decoded=[(r[0],json.loads(r[1] or '[]'),json.loads(r[2] or 'null'),r[3]) for r in raw_rows]
     context=genre_context(((p,x) for p,x,s,e in decoded if not e),conf) if conf['genre_from_library'] else {}
     candidates=defaultdict(Counter);cache={};decisions={}
+    locks={path for path,raw in c.execute('SELECT path,body FROM v7_manual') if 'genre' in json.loads(raw)}
+    dismissed={r[0] for r in c.execute('SELECT id FROM v71_dismissed')}
+
     for path,values,signature,error in decoded:
         if error:unreadable+=1;continue
         key=tuple(sorted(values))
         if key not in cache:cache[key]=v74.source_group(values,conf)
         g=cache[key];counts[g['kind']]+=1
         if g['kind']=='approved':dist[g['genre']]+=1;continue
-        group=groups.setdefault(g['id'],g|{'tracks':0,'suggested':'','confidence':'review','reason':'Choose approved genre'})
+        group=groups.setdefault(g['id'],g|{'tracks':0,'suggested':'','confidence':'review','reason':'Choose approved genre','resolve_tracks':0,'strip_tracks':0})
         group['tracks']+=1
         hints=tuple(context_hint(path,context));decision_key=(key,hints)
-        if decision_key not in decisions:decisions[decision_key]=genre_decision(values,conf,hints)
+        if decision_key not in decisions:decisions[decision_key]=v77.local_genre(values,conf,hints,genre_decision)
         target,confidence,reason=decisions[decision_key]
         candidates[g['id']][(target,confidence,reason)]+=1
-        rows.append((path,signature,values,g['id']))
+        active_kind='missing genres' if g['kind']=='missing' else 'incorrect genres'
+        can=(path not in locks and v.issue_id(active_kind,path) not in dismissed and Path(path).suffix.lower() in v.REPAIRABLE and isinstance(signature,list) and len(signature)==2 and (conf['missing_genre'] if g['kind']=='missing' else conf['genre']))
+        choice=target if can and (confidence=='high' or conf['genre_auto_context']) else ''
+        strip=bool(can and not target and v77.should_strip(values,conf))
+        if choice:group['resolve_tracks']+=1
+        if strip:group['strip_tracks']+=1
+        rows.append((path,signature,values,g['id'],choice,strip))
+
     for ident,g in groups.items():
         ccounts=candidates[ident]
         targets={x[0] for x in ccounts}
@@ -135,7 +146,7 @@ def genre_report(req:Request,kind:str='consolidation',offset:int=0,q:str=''):
     rows=sorted((g for g in groups.values() if (kind=='all' or g['kind']==kind) and (g['kind']!='missing' or conf['missing_genre']) and q[:200].casefold() in g['genre'].casefold()),key=lambda r:(-r['tracks'],r['genre'].casefold()))
     eligible=[x for x in rows if not x.get('pending') and x['suggested']]
     counts['all']=sum(n for k,n in counts.items() if k!='approved' and (k!='missing' or conf['missing_genre']))
-    return {'rows':rows[max(0,offset):max(0,offset)+40],'group_total':len(rows),'counts':counts,'distribution':dist,'genres':conf['genres'],'missing_enabled':conf['missing_genre'],'unreadable':unreadable,'high_tracks':sum(x['tracks'] for x in eligible if x['confidence']=='high'),'suggested_tracks':sum(x['tracks'] for x in eligible),'high_groups':sum(x['confidence']=='high' for x in eligible),'suggested_groups':len(eligible),'queued_groups':sum(bool(x.get('pending')) for x in groups.values()),'learn':conf['learn_genre_corrections']}
+    return {'rows':rows[max(0,offset):max(0,offset)+40],'group_total':len(rows),'counts':counts,'distribution':dist,'genres':conf['genres'],'missing_enabled':conf['missing_genre'],'unreadable':unreadable,'high_tracks':sum(x['tracks'] for x in eligible if x['confidence']=='high'),'suggested_tracks':sum(x['tracks'] for x in eligible),'high_groups':sum(x['confidence']=='high' for x in eligible),'suggested_groups':len(eligible),'queued_groups':sum(bool(x.get('pending')) for x in groups.values()),'learn':conf['learn_genre_corrections'],'resolve_tracks':sum(x['resolve_tracks'] for x in rows if not x.get('pending')),'strip_tracks':sum(x['strip_tracks'] for x in rows if not x.get('pending')),'strip_enabled':conf['genre_strip_unresolved']}
 
 def summary_for(plans,conf,selected,**extra):
     return {'id':uuid.uuid4().hex,'action':'fix','selected':selected,'eligible':len(plans),'covered':len(plans),'skipped':max(0,selected-len(plans)),**m.v73.estimate_backup(plans,conf),'backup_free':shutil.disk_usage(m.DATA).free,'moves':sum(bool(x.get('move')) for x in plans),'sample':plans[:3],**extra}
@@ -145,8 +156,22 @@ def genre_batch(body:dict,req:Request):
     u=m.who(req,True);conf=t.settings()
     if not v.write_enabled():m.err(409,'Music library writes are disabled.')
     mode=body.get('mode','manual');kind=body.get('kind','');q=body.get('q','')
-    if mode not in ('manual','high','suggested') or not isinstance(q,str) or len(q)>200 or kind not in ('','consolidation','unmapped','multiple','missing'):m.err(400,'Invalid genre selection.')
+    if mode not in ('manual','high','suggested','resolve') or not isinstance(q,str) or len(q)>200 or kind not in ('','consolidation','unmapped','multiple','missing'):m.err(400,'Invalid genre selection.')
     with m.db() as c:rows,groups,_,_,_=genre_index(conf,c)
+    if mode=='resolve':
+        allowed={g['id'] for g in groups.values() if not g.get('pending') and (not kind or g['kind']==kind) and q.casefold() in g['genre'].casefold()}
+        plans=[];selected=0;counts=Counter();targets=defaultdict(set)
+        for path,sig,values,ident,choice,strip in rows:
+            if ident not in allowed:continue
+            selected+=1
+            if not choice and not strip:continue
+            plans.append({'path':path,'signature':sig,'changes':{'genre':choice} if choice else {},'clear':['genre'] if strip else [],'remove':[],'move':False,'source_ids':[]})
+            counts[ident]+=1;targets[ident].add(choice or 'Clear genre')
+        if not plans:m.err(409,'No eligible genre corrections in this selection.')
+        display=[{'id':ident,'label':groups[ident]['genre'],'target':next(iter(targets[ident])) if len(targets[ident])==1 else 'Per-artist resolution'} for ident in counts]
+        summary=summary_for(plans,conf,selected,genre_groups=display,genre_label='Resolve or clear genres',target='Per-track resolution',fast=True,cleared_genres=sum('genre' in p['clear'] for p in plans))
+        out=v72.save_draft(u,summary,plans)
+        return {'job':v72.apply({'id':out['id'],'confirm':True},req),'summary':summary}
     if mode=='manual':
         choices=body.get('groups')
         if not isinstance(choices,list) or not 1<=len(choices)<=2500:m.err(400,'Choose genre groups.')
@@ -170,7 +195,7 @@ def genre_batch(body:dict,req:Request):
         targets[g['id']]=target;display.append({'id':g['id'],'label':g['genre'],'target':target});selected+=g['tracks']
     if not targets:m.err(409,'No eligible unqueued genre groups.')
     plans=[]
-    for path,sig,values,ident in rows:
+    for path,sig,values,ident,_,_ in rows:
         if ident not in targets or not isinstance(sig,list) or len(sig)!=2 or Path(path).suffix.lower() not in v.REPAIRABLE or values==[targets[ident]]:continue
         plans.append({'path':path,'signature':sig,'changes':{'genre':targets[ident]},'remove':[],'move':False,'source_ids':[]})
     # Validate all rule changes before enqueueing. At execution, stale rule edits fail atomically.
@@ -214,7 +239,7 @@ _register_comment()
 
 def is_raw_editable(suffix,key,val):
     norm=t.tag_norm(key)
-    if not isinstance(key,str) or len(key)>180 or any(ord(x)<32 for x in key) or t.artist_extra(key) or any(x in norm for x in ('musicbrainz','genre','picture','coverart','artwork','acoustid','replaygain','r128','ufid')) or norm in ('tcon','gnre','©gen') or norm in t.EDITOR_KEYS:return False
+    if not isinstance(key,str) or len(key)>180 or any(ord(x)<32 for x in key) or t.artist_extra(key) or norm=='requestarr_albumid' or any(x in norm for x in ('musicbrainz','genre','picture','coverart','artwork','acoustid','replaygain','r128','ufid')) or norm in ('tcon','gnre','©gen') or norm in t.EDITOR_KEYS:return False
     data=getattr(val,'text',val)
     if not isinstance(data,(list,tuple)) or not all(isinstance(x,str) for x in data) or len(data)>1 or any(len(x)>1000 or any(ord(y)<32 for y in x) for x in data):return False
     if suffix in ('.flac','.ogg','.opus'):return True

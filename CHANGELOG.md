@@ -1,3 +1,12 @@
+# v0.7.7
+
+- Detect and repair split Singles identities independently of album tags and physical folders; preserve original release identifiers, recording identifiers, dates and track/disc numbers.
+- Add stable private grouping tags and a one-time Navidrome configuration example, with automatic physical moves independently disabled by default.
+- Resolve difficult genres using strong album/artist baselines and optionally clear unresolved invalid tags. Add a per-track Resolve or clear all bulk action and show cleared files under Missing genres.
+- Separate individual metadata issue and automatic repair switches; default missing title detection off. Retain normalized canonical artist and album artist while removing enabled artist-specific aliases and IDs.
+- One-time read-only metadata index refresh adds release type and grouping evidence; protect likely incomplete albums/EPs and handle prior folder-only dismissals.
+- Add real-file regression coverage for FLAC, MP3, M4A, existing Singles, new imports, genre clearing/reassignment and metadata switches.
+
 # v0.7.6
 
 - One-click manual genre corrections; batch high-confidence/all suggested corrections across matching pages, with compact queue summaries.

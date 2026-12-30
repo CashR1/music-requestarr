@@ -1,0 +1,6 @@
+# Merge into your existing navidrome.toml; do not replace other configuration.
+# Navidrome 0.65+ default fallback shown here. If your library uses another
+# custom PID spec, prepend requestarr_albumid| to that exact spec instead.
+Tags.requestarr_albumid.Aliases = ['REQUESTARR_ALBUMID']
+PID.Album = 'requestarr_albumid|musicbrainz_albumid|albumartistid,album,albumversion'
+# Do not change PID.Track.
