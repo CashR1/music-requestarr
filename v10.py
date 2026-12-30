@@ -153,8 +153,8 @@ def totals(rows):
             if key and label:counts[k][key]+=n;details[k][key]={'id':key,'label':label,'artist':t.get('artist'),'album_id':t.get('album_id')}
     return {'plays':sum(n for _,n,_ in rows),'songs':len(counts['song']),'artists':len(counts['artist']),'albums':len(counts['album']),'seconds':duration,'known_duration_plays':known,
             **{'top_'+k:[details[k][key]|{'plays':v} for key,v in counter.most_common(12)] for k,counter in counts.items()}}
-def progress(name):
-    tracks=lifetime(name);artists=defaultdict(list);albums=defaultdict(list)
+def progress(name,tracks=None):
+    tracks=lifetime(name) if tracks is None else tracks;artists=defaultdict(list);albums=defaultdict(list)
     for t in tracks:
         artists[t['artist_id'] or t['artist']].append(t)
         if t.get('album_id'):albums[t['album_id']].append(t)
@@ -186,8 +186,8 @@ def recap_data(name,kind,date,tz='UTC'):
     if not 1970<=day.year<=2099:m.err(400,'Date outside available range.')
     start,end=bounds(day,kind);prev,_=bounds(start-dt.timedelta(days=1),kind)
     rows=history_rows(name,str(start),str(end),tz);previous=totals(history_rows(name,str(prev),str(start),tz));s=totals(rows)
-    first=set(t['id'] for _,_,t in history_rows(name,'',str(start),tz));new={t['id'] for _,_,t in rows}-first
-    return s|{'start':str(start),'end':str(end-dt.timedelta(days=1)),'previous':previous['plays'],'new_songs':len(new),'active_days':len({d for d,_,_ in rows}),'historical':bool(ready(name))}
+    earlier=history_rows(name,'',str(start),tz);first=set(t['id'] for _,_,t in earlier);new={t['id'] for _,_,t in rows}-first
+    return s|m.v12listen.recap_extra(name,kind,start,end,rows,previous,earlier,tz)|{'start':str(start),'end':str(end-dt.timedelta(days=1)),'previous':previous['plays'],'new_songs':len(new),'active_days':len({d for d,_,_ in rows}),'historical':bool(ready(name))}
 @m.app.get('/api/v10/listening')
 def listening(req:Request,tz:str='UTC'):
     name=m.who(req)['name'];m.rate(req,'v10listen',name,40,60)
@@ -278,7 +278,8 @@ def playlist(body:dict,req:Request):
     d=json.loads(r[0]);title=str(body.get('title') or d['title']).strip()[:100]
     if not title or not d['songs']:m.err(400,'Choose a playlist name and tracks.')
     p=m.nav_user_call(req,'createPlaylist',{'name':title,'songId':[s['id'] for s in d['songs']]})
-    return {'created':True,'id':(p.get('playlist') or {}).get('id')}
+    ident=(p.get('playlist') or {}).get('id');m.v12listen.playlist_receipt(name,ident)
+    return {'created':True,'id':ident}
 def profile_data(name,private=False):
     with m.db() as c:r=c.execute('SELECT body,avatar IS NOT NULL,banner IS NOT NULL FROM v10_profiles WHERE name=?',(name,)).fetchone()
     d={'name':name,'display_name':name,'bio':'','favorite':'','share_wrapped':True,'avatar':False,'banner':False}

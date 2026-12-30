@@ -1,3 +1,19 @@
+# Upgrade to v0.12.0 from v0.11.0
+
+1. Finish active library repair jobs. Back up the existing Requestarr /data volume and, if available, snapshot the music dataset. Keep your existing mounts, credentials, UID/GID and environment.
+2. Extract the repository ZIP over your existing Git checkout, including hidden .github files. Commit and push; create a new tag **v0.12.0**. Wait for Publish container to succeed before updating the existing TrueNAS app image to:
+
+       image: ghcr.io/cashr1/music-requestarr:0.12.0
+
+3. Preserve the Navidrome history read-only mount and environment from v0.10+. No Navidrome configuration changes or new music metadata keys are required.
+4. Restart the app, verify the version, run one preview scan and confirm library milestone counts. In Automatic Tagger check the queue, existing toggles, genre enrichment wait and worker count. Three automatic workers are the maximum, and same-artist repairs are serialized. Start with two workers on HDD storage.
+5. Under Administration > Automation rules, add exceptions only for artist or album folders you want handled differently. The default is to inherit the existing tagging rules. The system does not change Lidarr's paths or monitor settings as part of move reconciliation.
+6. Visit My Music > Your listening to generate a period recap. Profile shows your achievement collections. Review your existing privacy preferences before publishing a recap in Community.
+
+Existing databases migrate additively. Do not delete /data. Old unexecuted repair drafts require a fresh preview; the policy has changed. Review the [full feature notes](FEATURES-v0.12.0.md) before enabling automatic writes.
+
+---
+
 # Upgrade to v0.11.0 from v0.10.0
 
 1. Finish active repair jobs and back up the Requestarr /data volume and music library. Keep the existing app name, volume, UID/GID, music mount, connection settings and Navidrome history mount. Stop other taggers writing to the same files.

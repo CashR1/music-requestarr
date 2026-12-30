@@ -164,6 +164,9 @@ def enrich_once(catalog):
             except Exception:pass
         with m.db() as c:c.execute('INSERT OR REPLACE INTO v73_genre_cache VALUES(?,?,?)',(mid,json.dumps(values),m.now()+(7*86400 if good else 3600)))
         if match.get('genres') or any(values.values()):
+            # Reconsider exact remembered paths after new evidence, but never manufacture missing history.
+            with m.db() as c:
+                c.execute("INSERT OR IGNORE INTO v73_pending_genre SELECT p.path FROM v11_genre_memory p JOIN v7_files f ON f.path=p.path WHERE substr(p.path,1,length(?)+1)=?||'/' AND json_extract(f.body,'$.signature')=json(p.signature)",(name,name))
             t.put('v7_runtime','genre-refresh',{'pending':True,'updated':m.now()})
     with m.db() as c:
         c.execute('DELETE FROM v73_genre_queue WHERE artist=?',(name,))

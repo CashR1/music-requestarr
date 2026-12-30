@@ -1,3 +1,13 @@
+# v0.12.0
+
+- Scope Lidarr import protection to identified artist folders and independent release-group IDs. Unknown queue scopes defer rather than guess.
+- Target incremental scans by affected artists; schedule automatic retries with backoff and run up to three independent artist writes concurrently.
+- Allow exact artist and release folder exceptions. Add genre enrichment grace period and re-evaluate remembered combinations when evidence or mappings change.
+- Read-only reconciliation of recorded file moves against Lidarr trackfile paths, with live repair and defer status in Automatic Tagger.
+- Extend daily, weekly, monthly and yearly Wrapped with 13 slides, period comparisons, timestamped listening rhythms, completion, discoveries, PNG summary and shareable aggregate stories.
+- Introduce 15 progressive mineral achievement collections, preserve existing XP and earned badges, and improve library milestone counts using completed filesystem scans.
+- Compact repair menu labels with hover/focus descriptions; responsive, animated achievement and story layouts.
+
 # v0.11.0
 
 - Release-aware Singles detection and correction, protection for incomplete albums and EPs, consistent multi-track single handling, audited restoration where possible.

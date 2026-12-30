@@ -917,13 +917,7 @@ def snapshot_library():
 @m.app.get('/api/v5/milestones')
 def milestones(req:Request):
     m.who(req)
-    with m.db() as c:
-        row=c.execute('SELECT body FROM v4_library_daily ORDER BY day DESC LIMIT 1').fetchone()
-    d=json.loads(row[0]) if row else {}
-    return {'milestones':[{'metric':k,'target':target,'current':d.get(k),'earned':d.get(k) is not None and d[k]>=target}
-                          for k,targets in [('artists',[100,250,500,1000]),('albumCount',[500,1000,2500,5000]),('trackFileCount',[1000,10000,25000,50000,100000])] for target in targets],
-            'note':'Lidarr indexed album/artist counts and imported track file counts. Updated by daily snapshots.'}
-
+    return m.v12listen.library_milestones()
 
 def make_backup():
     folder=m.DATA/'backups';folder.mkdir(exist_ok=True)

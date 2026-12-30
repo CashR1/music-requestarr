@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.11.0'
+VERSION = '0.12.0'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -338,6 +338,7 @@ async def lifespan(app):
     health_worker=threading.Thread(target=v71.maintenance,args=(stop,),daemon=True); health_worker.start()
     enrichment=threading.Thread(target=v73.maintenance,args=(stop,),daemon=True);enrichment.start()
     history_worker=threading.Thread(target=v10.maintenance,args=(stop,),daemon=True);history_worker.start()
+    threading.Thread(target=v12auto.maintenance,args=(stop,),daemon=True).start()
     yield
     stop.set(); t.join(timeout=2); maintenance.join(timeout=2); stack.join(timeout=2); tagger.join(timeout=2); art_worker.join(timeout=2); health_worker.join(timeout=2); enrichment.join(timeout=2)
 
@@ -876,7 +877,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.11.0 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.12.0 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
@@ -1151,3 +1152,7 @@ SCHEMA += v10.SCHEMA
 
 import v11
 SCHEMA += v11.SCHEMA
+import v12auto
+SCHEMA += v12auto.SCHEMA
+import v12listen
+SCHEMA += v12listen.SCHEMA

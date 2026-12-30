@@ -52,24 +52,12 @@ def streak(days):
         best=max(best,run);last=d
     return best
 
-def listener_level(name):
-    tracks=v10.lifetime(name);p=v10.progress(name);rows=v10.history_rows(name)
-    genres,_=v10.taste(name);days={d for d,n,t in rows}
-    specs=[('First hundred tracks',p['listened'],100),('Deep listener',p['listened'],1000),('Album explorer',p['complete'],25),('Discography collector',p['complete'],100),('Dedicated listener',p['lifetime_plays'],10000),('Genre explorer',len(genres),10),('Discovery traveler',p['artist_count'],100),('On a roll',streak(days),7),('Music every day',streak(days),30),('Listening days',len(days),100)]
-    with m.db() as c:
-        # Lifetime totals are recomputed, not incremented on import. Persist a high-water mark.
-        requests=m.request_metrics(c,name);base=requests['requests']*20+requests['monitored']*30+requests.get('discovery_days',0)*10
-        xp=max(base,0)+p['listened']*2+p['complete']*25+sum(int(t['play_count']) for t in tracks)//5+len(days)*3
-        c.execute('INSERT INTO v11_levels VALUES(?,?) ON CONFLICT(name) DO UPDATE SET xp=MAX(xp,excluded.xp)',(name,xp))
-        xp=c.execute('SELECT xp FROM v11_levels WHERE name=?',(name,)).fetchone()[0]
-        c.executemany('INSERT OR IGNORE INTO v11_badges VALUES(?,?,?)',[(name,n,m.now()) for n,value,target in specs if value>=target])
-        earned={r[0]:r[1] for r in c.execute('SELECT badge,earned FROM v11_badges WHERE name=?',(name,))}
-    level=1+xp//250
-    return {'xp':xp,'level':level,'next_xp':250-xp%250,'progress':xp%250,'title':'Music Veteran' if level>=40 else 'Music Enthusiast' if level>=15 else 'Record Collector' if level>=5 else 'Listener','earned':len(earned),'badges':[{'name':n,'current':value,'target':target,'earned':n in earned,'earned_at':earned.get(n)} for n,value,target in specs]}
+def listener_level(name,tz='UTC'):
+    return m.v12listen.achievement_data(name,tz)
 @m.app.get('/api/v11/level')
-def level(req:Request):
+def level(req:Request,tz:str='UTC'):
     name=m.who(req)['name'];m.rate(req,'v11level',name,30,60)
-    return listener_level(name)
+    return listener_level(name,tz[:100])
 
 @m.app.get('/api/v11/playlist-status')
 def playlist_status(req:Request):

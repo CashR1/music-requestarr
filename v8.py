@@ -93,7 +93,7 @@ def folder_info(p, root, moved, conf):
 def moved_folders(c):
     return {str(Path(r[0]).parent) for r in c.execute("SELECT json_extract(body,'$.path') FROM v7_repairs WHERE json_extract(body,'$.status')='complete' AND json_extract(body,'$.move')=1") if r[0]}
 
-def scan_folders(root, candidates, conf):
+def scan_folders(root, candidates, conf, artists=None):
     if not conf['empty_folders']:
         with m.db() as c:c.execute('DELETE FROM v8_folders')
         return []
@@ -105,18 +105,15 @@ def scan_folders(root, candidates, conf):
             if info:rows.append(info)
         except OSError:continue
     with m.db() as c:
-        c.execute('DELETE FROM v8_folders')
+        if artists:
+            c.executemany("DELETE FROM v8_folders WHERE substr(path,1,instr(path,'/')-1)=?",[(a,) for a in artists])
+        else:c.execute('DELETE FROM v8_folders')
         c.executemany('INSERT INTO v8_folders VALUES(?,?)',[(r['path'],json.dumps(r)) for r in rows])
     return rows
 
-def import_idle(conf):
+def import_idle(conf,p):
     if not v.write_enabled():m.err(409,'Read-only music library.')
-    if not conf['protect_imports']:return
-    try:q=m.v76.import_queue(False)
-    except Exception:m.err(409,'Cannot verify Lidarr queue.')
-    if not isinstance(q,dict) or q.get('totalRecords')!=0:m.err(409,'Lidarr queue is active or unavailable.')
-    with m.db() as c:
-        if c.execute("SELECT 1 FROM jobs WHERE state IN ('queued','submitting','refreshing')").fetchone():m.err(409,'Request is currently importing.')
+    if conf['protect_imports']:m.v12auto.import_guard(p)
 
 def cleanup_one(row,actor,immediate=False):
     conf=t.settings()
@@ -126,7 +123,7 @@ def cleanup_one(row,actor,immediate=False):
     rel=row.get('path')
     if not isinstance(rel,str) or len(Path(rel).parts)!=2 or Path(rel).parts[1].casefold()=='singles':m.err(400,'Only release folders can be removed.')
     p=t.folder_path(rel)
-    import_idle(conf)
+    import_idle(conf,p)
     with m.db() as c:moved=moved_folders(c)
     current=folder_info(p,root,moved,conf)
     if current is None or current['signature']!=row.get('signature') or sorted(current['sidecars'])!=sorted(row.get('sidecars',[])):m.err(409,'Folder changed or is not safe to remove.')
@@ -136,7 +133,7 @@ def cleanup_one(row,actor,immediate=False):
     # Preserve approved artwork as ordinary files, independently of audio backup mode.
     # Copy + verify + exclusive publication before unlinking any original.
     for name in current['sidecars']:
-        import_idle(conf)
+        import_idle(conf,p)
         if t.folder_path(rel)!=p or folder_stamp(p)[:2]!=identity:m.err(409,'Release folder changed.')
         src=p/name
         if src.is_symlink() or not src.is_file() or src.stat().st_nlink!=1:m.err(409,'Sidecar changed.')
@@ -156,7 +153,7 @@ def cleanup_one(row,actor,immediate=False):
         if t.digest_file(target)!=digest or folder_stamp(src)!=stamp or t.digest_file(src)!=digest:m.err(409,'Sidecar verification failed. Original retained.')
         if t.folder_path(rel)!=p or folder_stamp(p)[:2]!=identity or folder_stamp(src)!=stamp:m.err(409,'Source changed before cleanup.')
         src.unlink();archived.append(str(target.relative_to(m.DATA)))
-    import_idle(conf)
+    import_idle(conf,p)
     # rmdir fails if a new file arrives. No rmtree, glob deletion, or audio unlink.
     if t.folder_path(rel)!=p or folder_stamp(p)[:2]!=identity:m.err(409,'Release folder changed before cleanup.')
     p.rmdir()

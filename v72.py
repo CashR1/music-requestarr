@@ -229,7 +229,7 @@ def create_plan(body:dict,req:Request):
     return save_draft(u,summary,plans)
 
 def save_draft(u,summary,plans):
-    summary['repair_revision']=110
+    summary['repair_revision']=120
     if not plans and not summary.get('genre_rule') and not summary.get('genre_rules'):return summary|{'id':None}
     ident=summary['id']
     with m.db() as c:
@@ -268,7 +268,7 @@ def apply(body:dict,req:Request):
         row=c.execute('SELECT * FROM v72_plans WHERE id=?',(ident,)).fetchone()
         if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
         data=json.loads(row['body']);summary=data['summary']
-        if summary['action']=='fix' and summary.get('repair_revision')!=110:m.err(409,'Repair policy changed. Scan and select again.')
+        if summary['action']=='fix' and summary.get('repair_revision')!=120:m.err(409,'Repair policy changed. Scan and select again.')
         if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
         if summary['action']=='fix' and summary['eligible'] and not v.write_enabled():m.err(409,'Music library writes are disabled.')
         queued=m.v76.queued_genres(c) if summary.get('genre_groups') or summary.get('genre_group') else {}
@@ -297,7 +297,7 @@ def run_batch(job):
         if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
         data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
     action=data['summary']['action'];items=data['items'];
-    if action=='fix' and data['summary'].get('repair_revision')!=110:
+    if action=='fix' and data['summary'].get('repair_revision')!=120:
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled' WHERE id=?",(ident,))
         m.err(409,'Old repair plan cancelled. Scan and select again.')
     errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=checked=moved=0;last=0;conf=t.settings();start=time.monotonic()
@@ -352,7 +352,7 @@ def run_batch(job):
                     reason=str(getattr(e,'detail',e))[:250]
                     if len(errors)<30:errors.append({'path':p.get('path',''),'error':reason})
                     if action=='fix' and permission_streak>=3:stop_reason='Stopped after 3 consecutive filesystem permission errors. Remaining files were not attempted.'
-                    if action=='fix' and ('Insufficient space' in reason or any(x in reason for x in ('Lidarr queue is active','Cannot verify Lidarr queue','Request is currently importing','Read-only mode'))):stop_reason=reason
+                    if action=='fix' and ('Insufficient space' in reason or any(x in reason for x in ('Cannot verify Lidarr queue;','Read-only mode'))):stop_reason=reason
                 progress()
                 if stop_reason:break
     finally:
@@ -360,14 +360,14 @@ def run_batch(job):
         progress(True)
         with m.db() as c:
             c.execute("UPDATE v72_plans SET state='done',body=? WHERE id=?",(json.dumps({'summary':data['summary'],'retry':retry+items[checked:] if action=='fix' and (not has_rule or rule_applied) else []}),ident))
-        if action=='fix' and (done or rule_applied):t.put('v7_runtime','quick-refresh',{'pending':True,'updated':m.now()})
+        if action=='fix' and (done or rule_applied):t.put('v7_runtime','quick-refresh',{'pending':True,'updated':m.now(),'artists':sorted({Path(p['path']).parts[0] for p in items if p.get('path')})})
     return {'status':'cancelled' if t.SCAN_CANCEL.is_set() else 'partial' if done and (failed or checked<len(items)) else 'failed' if failed or checked<len(items) else 'complete','progress':job['progress'],'errors':errors,'finished':m.now(),'genre_rule_applied':rule_applied,'message':stop_reason,'retry_available':action=='fix' and bool(retry or checked<len(items)) and (not has_rule or rule_applied)}
 
 def change_probe(root):
     """Stat-only inventory. No tags, artwork, duplicate detection or file writes."""
     with m.db() as c:
         indexed={r[0]:[r[1],r[2]] for r in c.execute("SELECT path,json_extract(body,'$.signature[0]'),json_extract(body,'$.signature[1]') FROM v7_files")}
-    seen=set();changed=0;errors=0
+    seen=set();changed=0;errors=0;changed_artists=set()
     def error(e):
         nonlocal errors
         errors+=1
@@ -381,10 +381,11 @@ def change_probe(root):
             try:
                 if p.is_symlink():continue
                 rel=p.relative_to(root).as_posix();seen.add(rel)
-                if t.signature(p)!=indexed.get(rel):changed+=1
+                if t.signature(p)!=indexed.get(rel):changed+=1;changed_artists.add(Path(rel).parts[0])
             except OSError:errors+=1
-    missing=len(set(indexed)-seen)
-    return {'changed':changed,'missing':missing,'errors':errors,'checked':m.now(),'seen':len(seen)}
+    missing_paths=set(indexed)-seen;missing=len(missing_paths)
+    changed_artists.update(Path(x).parts[0] for x in missing_paths)
+    return {'changed':changed,'missing':missing,'errors':errors,'checked':m.now(),'seen':len(seen),'artists':sorted(changed_artists)}
 
 def auto_scan_tick(last_probe):
     conf=t.settings();scan=t.state();now=m.now();root=v.music_root()
@@ -393,7 +394,7 @@ def auto_scan_tick(last_probe):
         if c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running') LIMIT 1").fetchone():return last_probe
     pending=t.obj('v7_runtime','quick-refresh',{}) or {}
     if pending.get('pending') and now-pending.get('updated',now)>=4:
-        try:t.job_enqueue('scan','repair refresh',{'full':False,'apply':False});t.put('v7_runtime','quick-refresh',{'pending':False,'updated':now})
+        try:t.job_enqueue('scan','repair refresh',{'full':False,'apply':False,'artists':pending.get('artists')});t.put('v7_runtime','quick-refresh',{'pending':False,'updated':now})
         except m.HTTPException:pass
         return last_probe
     if not m.config() or not conf['enabled']:return last_probe
@@ -407,27 +408,36 @@ def auto_scan_tick(last_probe):
     if conf['full_scan_schedule'] and not (t.obj('v7_runtime','full-schedule-baseline',{}) or {}).get('ts'):
         t.put('v7_runtime','full-schedule-baseline',{'ts':now})
     enrichment=t.obj('v7_runtime','genre-refresh',{}) or {}
-    with m.db() as c:pending_auto=bool(c.execute('SELECT 1 FROM v73_pending_auto LIMIT 1').fetchone())
+    with m.db() as c:
+        due=m.v12auto.pending_due(c)+m.v12auto.genre_due(c,conf)
+        waiting=[p for p, in c.execute('SELECT path FROM v73_pending_genre')]
+    artists=None
     reason=None;full=False;apply=conf['auto_apply'] and v.write_enabled();new_only=True
     if not scan.get('finished') or not scanned.get('value'):
         reason='Initial library index';apply=False
     elif conf['full_scan_schedule'] and now-last_full>=conf['full_scan_hours']*3600:
         reason='Scheduled full scan';full=True
-    elif scanned.get('value')!=stamp:reason='Configuration change'
+    elif scanned.get('value')!=stamp:
+        reason='Configuration change'
+        try:m.v12auto.queue_changed_genres(json.loads(scanned['value']),conf)
+        except Exception:pass
     elif conf['scheduled_scan'] and elapsed>=conf['interval_minutes']*60:reason='Scheduled incremental check'
     elif conf['empty_folders'] and conf['auto_empty_folders'] and apply and elapsed>=3600:reason='Empty-folder maintenance'
-    elif pending_auto and apply and m.v73.repair_allowed(conf) and elapsed>=300:reason='Deferred new-file repairs'
+    elif due and apply and m.v73.repair_allowed(conf) and elapsed>=10:
+        reason='Ready deferred file repairs';artists=sorted({Path(p).parts[0] for p in due})
     elif enrichment.get('pending') and elapsed>=300:
-        reason='New genre evidence'
+        reason='New genre evidence';artists=sorted({Path(p).parts[0] for p in waiting})
     elif conf['watch_changes'] and time.monotonic()-last_probe>=60:
         last_probe=time.monotonic()
         try:probe=change_probe(root)
         except OSError:probe={'checked':now,'changed':0,'missing':0,'errors':1,'seen':0}
         t.put('v7_runtime','watch',probe)
-        if probe['changed'] or probe['missing'] or probe['errors']:reason='Library files changed or inaccessible'
+        if probe['changed'] or probe['missing'] or probe['errors']:
+            reason='Library files changed or inaccessible'
+            if not probe['errors']:artists=sorted(set(probe.get('artists',[]))|{Path(p).parts[0] for p in due})
     if reason:
         try:
-            t.job_enqueue('scan','automatic tagger',{'full':full,'apply':apply,'new_only':new_only,'reason':reason})
+            t.job_enqueue('scan','automatic tagger',{'full':full,'apply':apply,'new_only':new_only,'reason':reason,'artists':artists})
             if reason=='New genre evidence':t.put('v7_runtime','genre-refresh',{'pending':False,'updated':now})
         except m.HTTPException:pass
     return last_probe

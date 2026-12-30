@@ -141,6 +141,7 @@ def artist(req:Request,id:str):
         v5.seed_artist(mid,{'artistName':raw.get('name')});v5.enqueue([mid])
     meta=v5.public_profile(mid) if mid else {}
     related=[{'id':str(x['id']),'name':bounded(x.get('name'))} for x in m.dicts(info.get('similarArtist')) if x.get('id') and str(x['id'])!='-1']
+    m.v12listen.verify_discography(u['name'],id,a,raw.get('albumCount'))
     return {'id':id,'name':bounded(raw.get('name')),'url':v8.nav_url('artist',id),'albums':a,
             'bio':meta.get('bio') or bounded(info.get('biography'),4000),'bio_provider':meta.get('bio_provider') or 'Navidrome','bio_url':meta.get('bio_url'),
             'image':meta.get('image'),'nav_cover':raw.get('coverArt'),'mbid':mid,'related':related,
@@ -256,7 +257,8 @@ def playlist(body:dict,req:Request):
         mine={r[0] for r in c.execute('SELECT id FROM v9_tracks WHERE name=?',(u['name'],))}
     if not set(ids)<=mine:m.err(400,'Playlist contains unchecked tracks.')
     d=m.nav_user_call(req,'createPlaylist',{'name':title.strip(),'songId':ids})
-    return {'created':True,'id':(d.get('playlist') or {}).get('id')}
+    ident=(d.get('playlist') or {}).get('id');m.v12listen.playlist_receipt(u['name'],ident)
+    return {'created':True,'id':ident}
 
 def week_start():
     today=dt.date.fromisoformat(m.day_utc());return today-dt.timedelta(days=today.weekday())
