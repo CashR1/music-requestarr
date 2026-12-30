@@ -1,3 +1,11 @@
+# v0.13.3
+
+- Persist and batch Singles relocation across two confirmed Navidrome scans.
+- Verify source and destination paths with the read-only history database when available; report unresolved ghosts rather than deleting history.
+- Use a persistent optional Navidrome admin API key.
+- Reconcile already-consolidated singles against scoped Lidarr release and track catalogs, with reversible individual unmonitoring.
+- Show staged operations separately from completed moves.
+
 # v0.13.2
 
 - Recover already indexed Singles even when signatures are unchanged and previously lost findings are absent.

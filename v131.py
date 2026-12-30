@@ -108,7 +108,7 @@ def quarantine_identical(plan,actor,keep,stamp):
 def reconciled_ids(c=None):
     if c is None:
         with m.db() as c:return reconciled_ids(c)
-    return {int(d['id']) for raw, in c.execute("SELECT body FROM v131_monitor") if (d:=json.loads(raw)).get('state')=='paused'}
+    return {int(d['id']) for raw, in c.execute("SELECT body FROM v131_monitor") if (d:=json.loads(raw)).get('state') in ('paused','already_unmonitored','ownership_missing','pending')}
 
 def opt_out(ident):
     with m.db() as c:
@@ -122,103 +122,7 @@ def save_monitor(mid,album,state,detail=''):
     with m.db() as c:c.execute('INSERT OR REPLACE INTO v131_monitor VALUES(?,?)',(mid,json.dumps(d)))
 
 def reconcile_monitoring():
-    """Artist-scoped, complete-release verification with explicit review reasons."""
-    conf=t.settings()
-    if not(conf['enabled'] and conf['auto_apply'] and conf['singles'] and conf['protect_single_downloads'] and v.write_enabled() and v.music_root() and m.config()):return
-    if not t.WORK_LOCK.acquire(False):return
-    try:
-        with v.LOCK:
-            cfg=m.config()
-            with m.db() as c:
-                _,moves=history(c)
-                prior={mid:json.loads(raw) for mid,raw in c.execute('SELECT mid,body FROM v131_monitor')}
-            # Identities may have been stripped long before this upgrade. Keep
-            # exact previous move provenance, but never infer from a song name alone.
-            scopes=defaultdict(dict)
-            for (dest,stamp),r in moves.items():
-                src=r['path'];scope=release11.scope(src)
-                if r.get('restore_album'):continue
-                gids=group_ids(r)
-                if len(gids)==1 and prior.get(next(iter(gids)),{}).get('state') in ('paused','restored'):continue
-                try:
-                    p=t.safe_file(dest)
-                    if tuple(t.signature(p))!=stamp:continue
-                    info=t.current_info(p);vals=info.get('values',{});a=Path(src).parts[0]
-                    if vals.get('album')!=['Singles'] or vals.get('artist')!=[a] or vals.get('albumartist')!=[a] or vals.get('title')!=r.get('current_values',{}).get('title'):continue
-                    if release11.release_types(info)&{'album','ep','compilation'}:continue
-                    scopes[scope][src]=r|{'local_single_type':'single' in release11.release_types(info)}
-                except (OSError,m.HTTPException):continue
-            if not scopes:return
-            try:artists=m.v12auto.catalog(False)
-            except Exception:
-                m.v132.monitor_review('Lidarr','review','Artist catalog unavailable; no monitoring changed.');return
-            by_artist=defaultdict(list)
-            for scope in scopes:by_artist[Path(scope).parts[0]].append(scope)
-            names=sorted(by_artist);cursor=int((t.obj('v7_runtime','v132-monitor-cursor',{}) or {}).get('next',0))%len(names)
-            batch=(names[cursor:]+names[:cursor])[:12]
-            t.put('v7_runtime','v132-monitor-cursor',{'next':(cursor+len(batch))%len(names)})
-            rules=m.v12auto.rules()
-            for name in batch:
-                owners=[a for a in artists if m.v12auto.normname(a.get('path'))==name.casefold()]
-                if len(owners)!=1:
-                    m.v132.monitor_review(name,'review','No unique Lidarr artist matches the root folder.');continue
-                aid=owners[0]['id']
-                try:
-                    albums=m.lid(cfg,'album',params={'artistId':aid})
-                    if not isinstance(albums,list):raise ValueError('Invalid album catalog')
-                except Exception:
-                    m.v132.monitor_review(name,'review','Artist-specific album lookup failed.');continue
-                singles=[a for a in albums if isinstance(a,dict) and str(a.get('albumType','')).casefold()=='single' and type(a.get('id')) is int and (a.get('artistId') or (a.get('artist') or {}).get('id'))==aid]
-                for scope in by_artist[name]:
-                    records=scopes[scope]
-                    if any(m.v12auto.effective(p,rules).get('exclude') or m.v12auto.effective(p,rules).get('singles') is False or m.v12auto.effective(p,rules).get('move') is False for p in records):
-                        m.v132.monitor_review(scope,'review','An artist or release exception disables consolidation.');continue
-                    gids=set().union(*(group_ids(r) for r in records.values()))
-                    if len(gids)>1:
-                        m.v132.monitor_review(scope,'review','Conflicting historical release-group IDs.');continue
-                    if gids:
-                        matches=[a for a in singles if str(a.get('foreignAlbumId','')).casefold() in gids]
-                    else:
-                        # Legacy moves lacked stored release-group IDs. Require a
-                        # unique exact single title matching the ORIGINAL release
-                        # folder and explicit single type on each retained file.
-                        if not all(r['local_single_type'] or r.get('single_proof')=='standalone folder corroborated' for r in records.values()):
-                            m.v132.monitor_review(scope,'review','No saved release ID, explicit single type or verified standalone-folder evidence.');continue
-                        folder=release11.normalize_title(release11.folder_title(next(iter(records))))
-                        matches=[a for a in singles if release11.normalize_title(a.get('title',''))==folder]
-                    if len(matches)!=1:
-                        m.v132.monitor_review(scope,'review','No unique single release matched the recorded release identity.');continue
-                    album=matches[0];mid=m.valid_mid(album.get('foreignAlbumId'))
-                    if not mid:
-                        m.v132.monitor_review(scope,'review','Lidarr single has no valid release-group identifier.');continue
-                    if prior.get(mid,{}).get('state') in ('paused','restored'):
-                        m.v132.monitor_review(scope,prior[mid]['state'],'Monitoring previously protected or restored by an administrator.');continue
-                    if prior.get(mid,{}).get('checked',0)>m.now()-300:continue
-                    expected=(album.get('statistics') or {}).get('totalTrackCount')
-                    if type(expected)!=int or expected<=0 or expected!=len(records) or len({r['destination'] for r in records.values()})!=expected:
-                        m.v132.monitor_review(scope,'review','Retained tracks do not match the complete Lidarr single release count.');continue
-                    try:
-                        tracks=m.lid(cfg,'track',params={'albumId':album['id']})
-                        if not isinstance(tracks,list) or len(tracks)!=expected:raise ValueError('Lidarr track list incomplete.')
-                        from collections import Counter
-                        expected_titles=Counter(release11.normalize_title(x.get('title','')) for x in tracks if isinstance(x,dict))
-                        actual_titles=Counter(release11.normalize_title(r['current_values']['title'][0]) for r in records.values())
-                        if '' in expected_titles or expected_titles!=actual_titles:raise ValueError('Exact track titles do not match the complete release.')
-                        if not album.get('monitored'):
-                            save_monitor(mid,album,'already_unmonitored');m.v132.monitor_review(scope,'protected','Single already unmonitored.');continue
-                        if any(p['kind']=='album' and p['ident']==album['id'] for p in v.pauses()):
-                            m.v132.monitor_review(scope,'review','Existing Wanted management monitoring snapshot.');continue
-                        latest=m.lid(cfg,'album/'+str(album['id']))
-                        if str(latest.get('foreignAlbumId','')).casefold()!=mid or str(latest.get('albumType','')).casefold()!='single' or (latest.get('statistics') or {}).get('totalTrackCount')!=expected:raise ValueError('Lidarr release changed during verification.')
-                        if any(t.signature(t.safe_file(r['destination']))!=r['after'] for r in records.values()):raise ValueError('Consolidated audio changed during verification.')
-                        v.pause_album(cfg,album['id'],'singles consolidation')
-                        save_monitor(mid,album,'paused');prior[mid]={'state':'paused'}
-                        m.v132.monitor_review(scope,'protected','Verified complete single unmonitored; restore through Wanted management.')
-                    except Exception as e:
-                        detail=str(getattr(e,'detail',e))[:200]
-                        save_monitor(mid,album,'deferred',detail);m.v132.monitor_review(scope,'review',detail)
-    except Exception:LOG.exception('Singles monitoring reconciliation deferred')
-    finally:t.WORK_LOCK.release()
+    return m.v133lid.reconcile()
 
 def migrate():
     """Retry old destination conflicts once after enabling the collision policy."""

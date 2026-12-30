@@ -45,9 +45,10 @@ class PortalTest(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();p=Path(self.tmp.name);self.fake=Fake()
         self.patch=patch.multiple(m,DATA=p,DB=p/'db.sqlite3',SETUP_TOKEN='a'*32,SECURE=False,nav_auth=self.fake.auth,lid=self.fake.lid,soul=lambda c:{'connected':True,'failed_imports':2},worker=lambda stop:stop.wait());self.patch.start()
+        self.legacy_sync=patch.dict(m.v7.DEFAULT,{'nav_move_sync':False});self.legacy_sync.start()
         self.client=TestClient(m.app);self.client.__enter__();self.h={'X-Music-Requests':'1'}
         self.body={'setup_token':'a'*32,'username':'owner','password':'valid','navidrome_url':'http://nav:4533','lidarr_url':'http://lid:8686','lidarr_key':'test-secret','soularr_url':'http://soul:8265','quality_id':4,'metadata_id':3,'root':'/music','quota':2}
-    def tearDown(self):self.client.__exit__(None,None,None);self.patch.stop();self.tmp.cleanup()
+    def tearDown(self):self.client.__exit__(None,None,None);self.legacy_sync.stop();self.patch.stop();self.tmp.cleanup()
     def post(self,path,body):return self.client.post('/api'+path,json=body,headers=self.h)
     def setup_portal(self):self.assertEqual(self.post('/setup',self.body).status_code,200)
     def login(self,name):self.assertEqual(self.post('/login',{'username':name,'password':'valid'}).status_code,200)

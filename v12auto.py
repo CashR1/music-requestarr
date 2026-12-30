@@ -211,7 +211,10 @@ def drain(planned,stats,progress,retries,conf,priority=None):
     # Fair round-robin batches, never submit two edits of the same artist together.
     order=deque(work);permission_streak=0;completed=0
     def execute(p):
-        try:t.repair(p,'automatic tagger',manual=False);return None
+        try:
+            result=t.repair(p,'automatic tagger',manual=False)
+            if (result or {}).get('sync_pending'):p['_sync_pending']=True
+            return None
         except Exception as e:
             detail=str(getattr(e,'detail',e))
             if p.get('move') and not p.get('restore_album') and ('Singles destination' in detail or 'Destination exists' in detail):
@@ -241,6 +244,7 @@ def drain(planned,stats,progress,retries,conf,priority=None):
                 completed+=1;stats.update(current=p['path'],phase_done=completed)
                 if result is None:
                     stats['repaired']+=1;permission_streak=0
+                    if p.pop('_sync_pending',False):stats['staged_moves']=stats.get('staged_moves',0)+1
                 else:
                     if p.pop('_partial_metadata',False):stats['partial_metadata']=stats.get('partial_metadata',0)+1
                     kind,msg=record_failure(p,result);stats['deferred']+=1;stats['last_deferred']=msg
@@ -257,7 +261,7 @@ def pending_due(c,now=None):
     now=now if now is not None else m.now()
     pause=c.execute("SELECT body FROM v7_runtime WHERE id='permission-pause'").fetchone()
     if pause and json.loads(pause[0]).get('until',0)>now:return []
-    return [r[0] for r in c.execute('SELECT p.path FROM v73_pending_auto p LEFT JOIN v12_retries r ON r.path=p.path WHERE r.path IS NULL OR r.due<=?',(now if now is not None else m.now(),))]
+    return [r[0] for r in c.execute("SELECT p.path FROM v73_pending_auto p LEFT JOIN v12_retries r ON r.path=p.path WHERE (r.path IS NULL OR r.due<=?) AND p.path NOT IN (SELECT path FROM v133_moves WHERE json_extract(body,'$.state') IN ('staging','tagged','waiting_first_scan','ready','moving','moved','waiting_final_scan'))",(now if now is not None else m.now(),))]
 
 def grant_genre_wait(path,info,conf,waiting,attempted,now):
     # Wait only with enrichment enabled, and only for genuinely ambiguous new tags.
@@ -274,7 +278,7 @@ def automation(req:Request):
     with m.db() as c:
         r=retry_rows(c);pending=c.execute('SELECT COUNT(*) FROM v73_pending_auto').fetchone()[0];due=len(pending_due(c));enrich=c.execute('SELECT COUNT(*) FROM v73_pending_genre').fetchone()[0]
         move=c.execute("SELECT COUNT(*) FROM v7_repairs WHERE json_extract(body,'$.move')=1 AND json_extract(body,'$.status')='complete' AND COALESCE(json_extract(body,'$.lidarr_path_review'),'pending')!='recognized'").fetchone()[0]
-        diagnostics=m.v132.diagnostics(c)
+        diagnostics=m.v132.diagnostics(c);diagnostics['nav_sync']=m.v133.diagnostics(c)
     return {'diagnostics':diagnostics,'pending':pending,'ready':due,'genre_wait':enrich,'moves_review':move,'active':m.v76.active_repairs(),'retries':[{'path':p,**{k:v for k,v in d.items() if k!='signature'}} for p,d in sorted(r.items(),key=lambda x:x[1]['due'])[:100]],'groups':dict(__import__('collections').Counter(x['kind'] for x in r.values())),'scan':t.state()}
 
 def reconcile_due():
@@ -319,7 +323,7 @@ def maintenance(stop):
                 reconcile_due()
                 m.v131.reconcile_monitoring()
         except Exception:pass
-        stop.wait(120)
+        stop.wait(60)
 
 def genre_due(c,conf):
     """Only grace-period rows trigger timed retries; ordinary missing genres wait for evidence."""

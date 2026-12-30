@@ -442,7 +442,9 @@ def single_route(body:dict,req:Request):
     if action=='preview':return repair_preview(row,move)
     if action!='repair' or body.get('confirm') is not True or body.get('tagger_paused') is not True:m.err(400,'Confirm the preview and pause the Music Tagger first.')
     with LOCK:
-        safe_repair_guard();return repair_one(row,move,u['name'])
+        safe_repair_guard()
+        if move and m.v7.settings()['nav_move_sync']:m.err(409,'Use Library Fixes for Navidrome-synchronized Singles relocation.')
+        return repair_one(row,move,u['name'])
 
 @m.app.get('/api/v6/repairs')
 def repairs_route(req:Request):

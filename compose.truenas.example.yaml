@@ -1,6 +1,6 @@
 services:
   music-requestarr:
-    image: ghcr.io/YOUR_GITHUB_USERNAME/music-requestarr:0.13.2
+    image: ghcr.io/YOUR_GITHUB_USERNAME/music-requestarr:0.13.3
     container_name: music-requestarr
     ports:
       - "19473:8080"
@@ -13,6 +13,8 @@ services:
       SOULARR_DATA_DIR: /soularr-data
       # Optional historical listening source (read-only)
       NAVIDROME_HISTORY_DB: /navidrome-data/navidrome.db
+      # NAVIDROME_SCAN_API_KEY: "admin-player-api-key"
+      # NAVIDROME_MUSIC_ROOT: /music
       # FANART_API_KEY: "optional-fanart-api-key"
       # VPN_HEALTH_URL: http://YOUR_PRIVATE_HEALTH_ENDPOINT
       TZ: UTC

@@ -37,7 +37,7 @@ DEFAULT=dict(repair_workers=2,learn_genre_corrections=False,genre_combinations={
  singles=True,singles_metadata=True,singles_identity=True,singles_folder=True,auto_singles=True,autofix_singles_identity=True,auto_single_move=True,duplicates=False,corrupt=True,quality=False,missing_art=False,
  protect_imports=False,nav_rescan=True,min_bitrate=192,settle_minutes=15,genres=GENRES,mappings=MAPPING,
  artwork_local=True,artwork_deezer=True,artwork_fanart=True,artwork_caa=True)
-DEFAULT.update(single_folder_heuristic=True,resolve_single_collisions=True,protect_single_downloads=True,metadata_checks=True,singles_aliases=True,prioritize_imports=True,genre_wait_minutes=10,restore_album_singles=True,autofix_restore_album_singles=True,split_albums=True,autofix_split_albums=True,remove_album_ids=False,autofix_remove_album_ids=False,empty_folders=True,auto_empty_folders=True,cleanup_sidecars=True)
+DEFAULT.update(nav_move_sync=True,single_folder_heuristic=True,resolve_single_collisions=True,protect_single_downloads=True,metadata_checks=True,singles_aliases=True,prioritize_imports=True,genre_wait_minutes=10,restore_album_singles=True,autofix_restore_album_singles=True,split_albums=True,autofix_split_albums=True,remove_album_ids=False,autofix_remove_album_ids=False,empty_folders=True,auto_empty_folders=True,cleanup_sidecars=True)
 DEFAULT.update({k:True for flag in v78.META_FLAGS for k in (flag,'autofix_'+flag)})
 # Existing settings are respected; old custom grouping is superseded by a fresh index.
 JOB_LOCK=threading.RLock()
@@ -268,6 +268,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
         release_evidence,prior_moves=m.v131.history(c)
         prior_sources={r["path"] for r in prior_moves.values()}
         dirty={r[0] for r in c.execute("SELECT path FROM v132_dirty")}
+        sync_paths=m.v133.active_paths(c)
         rules=m.v12auto.rules(c);retries=m.v12auto.retry_rows(c)
         genre_wait={p:(json.loads(sig),since) for p,sig,since in c.execute('SELECT path,signature,since FROM v12_wait_genre')}
         attempted={r[0] for r in c.execute('SELECT artist FROM v73_genre_attempt WHERE expires>?',(m.now(),))}
@@ -575,7 +576,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False,a
                 else:
                     plan={'path':row['path'],'signature':row['signature'],'changes':{},'remove':row['remove'],'move':False,'split_album':True,'clear':[]}
                     planned.append(plan);by_path[row['path']]=plan
-        planned=[p for plan in planned if (p:=m.v12auto.filter_plan(plan,m.v12auto.effective(plan['path'],rules),found[plan['path']],s)) is not None]
+        planned=[p for plan in planned if plan['path'] not in sync_paths and (p:=m.v12auto.filter_plan(plan,m.v12auto.effective(plan['path'],rules),found[plan['path']],s)) is not None]
         for matches in dups.values():
             if len(matches)>1:
                 matches=sorted(matches,key=lambda r:(not found[r]['lossless'], -found[r]['bitrate'],r))
@@ -810,17 +811,23 @@ def mark_changed(rel,dest=None,verified=None):
         if verified is not None:c.execute('INSERT INTO v7_files(path,body) VALUES(?,?)',(dest or rel,json.dumps(verified,ensure_ascii=False)))
 
 def repair(body,actor,manual=True):
-    from mutagen import File
+    active=m.v133.locked(body.get('path'))
+    if active:m.err(409,'File is queued for Navidrome-synchronized relocation.')
     plan=inspect_plan(body)
     if body.get('signature')!=plan['signature']:m.err(409,'Preview the current file first.')
-    p=safe_file(plan['path']);source_identity=tuple(plan['source_identity']);guard(p,initial=True);fileops.check_parent(p);dest=v.safe_path(plan['destination']);rid=uuid.uuid4().hex
+    if plan['move'] and settings()['nav_move_sync']:return m.v133.stage(plan,actor,manual)
+    return _repair(plan,actor,manual)
+
+def _repair(plan,actor,manual=True,stage_id=None,move_stage=False,force_full=False):
+    from mutagen import File
+    p=safe_file(plan['path']);source_identity=tuple(plan['source_identity']);guard(p,initial=True);fileops.check_parent(p);dest=v.safe_path(plan['destination']);rid=stage_id or uuid.uuid4().hex
     if plan['move'] and not plan.get('restore_album') and dest.exists():
         if not settings()['resolve_single_collisions']:m.err(409,'Destination exists. Review duplicate first.')
         dest,kind,keep_stamp=m.v131.collision_target(p,dest,plan)
         if kind=='identical':return m.v131.quarantine_identical(plan,actor,dest,keep_stamp)
         plan['destination']=str(dest.relative_to(v.music_root()));plan['collision']='alternate'
     folder=m.DATA/'v7-repair-backups';folder.mkdir(mode=0o700,exist_ok=True)
-    mode=m.v73.backup_mode(plan['path'],plan['move'],settings())
+    mode='full' if force_full else m.v73.backup_mode(plan['path'],plan['move'] or move_stage,settings())
     backup=folder/(rid+('.tags.json' if mode=='metadata' else p.suffix)) if mode!='none' else None
     tmp=p.parent/('.mr7-'+rid+p.suffix)
     size=p.stat().st_size
@@ -860,7 +867,7 @@ def repair(body,actor,manual=True):
             if key in easy:del easy[key]
         for key,val in plan['changes'].items():easy[key]=[val]
         if plan['changes'] or plan['clear']:easy.save()
-        if plan['move'] and not plan.get('restore_album'):
+        if (plan['move'] or move_stage) and not plan.get('restore_album'):
             cover=v78.preserve_sidecar(p,tmp,v.has_art)
             if cover:record['embedded_source_cover']=cover
         stage='verifying temporary audio metadata';live(stage)
@@ -947,6 +954,9 @@ def repair(body,actor,manual=True):
         raise e
 
 def quarantine(body,actor,single_plan=None):
+    if not single_plan:
+        with m.db() as c:active=m.v133.active_paths(c)
+        if body.get('path') in active or body.get('keep') in active:m.err(409,'File is queued for synchronized relocation.')
     p=safe_file(body.get('path'));peer=safe_file(body.get('keep'))
     if p==peer:m.err(400,'Choose a different file to keep.')
     source_identity=file_identity(p);peer_identity=file_identity(peer)
@@ -970,6 +980,7 @@ def quarantine(body,actor,single_plan=None):
 
 def undo_repair(ident,actor):
     record=obj('v7_repairs',ident)
+    if record and (active:=m.v133.row(record['path'])) and active['state'] in m.v133.ACTIVE:m.err(409,'Wait for synchronized relocation before undoing this repair.')
     if not record or record['status'] not in ('complete','quarantined') or not record.get('backup'):m.err(409,'Repair is not eligible for undo; no restorable backup.')
     if not v.write_enabled():m.err(409,'Read-only mode.')
     original=v.safe_path(record['path']);dest=v.safe_path(record['destination']) if record.get('destination') else None
@@ -1016,7 +1027,9 @@ def undo_repair(ident,actor):
     record['status']='undone';put('v7_repairs',ident,record);mark_changed(record['path'],record.get('destination'));v.audit(actor,'repair undone',record['path']);put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()});return record
 
 def rescan(req=None):
-    if req:
+    if not req and os.environ.get('NAVIDROME_SCAN_API_KEY','').strip():
+        data=m.v133.nav_call('startScan')
+    elif req:
         m.who(req,True);data=m.nav_user_call(req,'startScan')
     else:
         cfg=m.config()
@@ -1060,7 +1073,7 @@ def process_job():
             if job['kind'] not in ('bulk fix','bulk dismiss','folder cleanup'):job.update(status=results[0]['status'] if job['kind']=='scan' and results else 'partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
         except Exception as e:job.update(status='failed',errors=[{'error':str(getattr(e,'detail',e))[:300]}],finished=m.now())
         put('v7_jobs',ident,job)
-        if job['kind'] not in ('bulk fix','bulk dismiss') and settings()['nav_rescan'] and (obj('v7_runtime','rescan_pending',{}) or {}).get('pending'):
+        if job['kind'] not in ('bulk fix','bulk dismiss') and settings()['nav_rescan'] and not m.v133.busy() and (obj('v7_runtime','rescan_pending',{}) or {}).get('pending'):
             try:rescan()
             except Exception:pass
         return True
@@ -1091,6 +1104,7 @@ def maintenance(stop):
     last_probe=0
     while not stop.is_set():
         try:
+            m.v133.tick()
             last_probe=m.v72.auto_scan_tick(last_probe)
             process_job()
         except Exception:LOG.exception('Metadata engine maintenance failed')

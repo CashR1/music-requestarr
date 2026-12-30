@@ -1,3 +1,17 @@
+# Upgrade to v0.13.3 from v0.13.2
+
+1. Finish active jobs, back up /data and snapshot the music dataset. Keep existing music and Navidrome mounts.
+2. Extract the ZIP over your Git checkout, include hidden .github files, commit and push, and create tag v0.13.3. Wait for Publish container to succeed.
+3. Change only your container image to ghcr.io/cashr1/music-requestarr:0.13.3.
+4. For reliable background synchronization, create a Navidrome admin API key in Players & API keys and set NAVIDROME_SCAN_API_KEY in the Requestarr container environment. Otherwise a valid Requestarr admin's Navidrome session is required.
+5. Keep NAVIDROME_HISTORY_DB=/navidrome-data/navidrome.db and the existing read-only mount. If Navidrome maps its library at a path other than /music, set NAVIDROME_MUSIC_ROOT accordingly. Keep Navidrome album grouping as standard metadata and Scanner.PurgeMissing=never.
+6. Automatic Tagger: enable Refresh Navidrome after repair, Synchronize Singles moves with Navidrome, and the existing Automatically unmonitor verified owned singles switch. Verify the Automation queue shows healthy scan status and follow any review items. No more direct SQLite edits.
+7. Rescan and use Repair Singles completely where needed. The bulk job may finish with files staged; actual moves happen after the first scan. Allow the rotating ownership pass to reach existing artists. Genuine missing singles remain wanted. Old grayed entries are reported for review rather than automatically purged.
+
+See [feature notes](FEATURES-v0.13.3.md).
+
+---
+
 # Upgrade to v0.13.2 from v0.13.1
 
 1. Finish active jobs, back up /data and snapshot the music dataset. Keep space for full backups of quarantined duplicates.
