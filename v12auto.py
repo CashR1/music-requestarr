@@ -198,10 +198,11 @@ def clear_retry(path):
     with m.db() as c:
         c.execute('DELETE FROM v12_retries WHERE path=?',(path,));c.execute('DELETE FROM v12_wait_genre WHERE path=?',(path,))
 
-def drain(planned,stats,progress,retries,conf):
+def drain(planned,stats,progress,retries,conf,priority=None):
     """Process different artist folders concurrently; all same-artist edits serialized."""
+    priority=priority or set()
     work=defaultdict(deque)
-    for p in planned:
+    for p in sorted(planned,key=lambda p:p['path'] not in priority):
         if eligible(p,retries):work[Path(p['path']).parts[0].casefold()].append(p)
     remaining=sum(map(len,work.values()));stats['phase_total']=remaining
     stats['deferred']=len(planned)-remaining
@@ -213,11 +214,16 @@ def drain(planned,stats,progress,retries,conf):
         except Exception as e:return e
     with ThreadPoolExecutor(max_workers=workers) as pool:
         while order and not t.SCAN_CANCEL.is_set():
-            batch=[]
+            batch=[];fresh=any(work[k][0]['path'] in priority for k in order)
             for _ in range(min(workers,len(order),max(1,3-permission_streak))):
-                a=order.popleft();p=work[a].popleft();batch.append(p)
+                # Prefer artists whose next file is a new import, but never run two
+                # workers against the same artist during this batch.
+                a=next((k for k in order if work[k][0]['path'] in priority and k not in {x[0] for x in batch}),None)
+                if a is None and not fresh:a=next((k for k in order if k not in {x[0] for x in batch}),None)
+                if a is None:break
+                order.remove(a);p=work[a].popleft();batch.append((a,p))
                 if work[a]:order.append(a)
-            for p,result in zip(batch,pool.map(execute,batch)):
+            for (_,p),result in zip(batch,pool.map(execute,[p for _,p in batch])):
                 completed+=1;stats.update(current=p['path'],phase_done=completed)
                 if result is None:
                     stats['repaired']+=1;permission_streak=0

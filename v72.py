@@ -22,7 +22,7 @@ SWITCHES={'missed singles':'singles','incorrect genres':'genre','missing genres'
 
 def enabled_kinds(s=None):
     s=s or t.settings()
-    return KINDS-{kind for kind,key in SWITCHES.items() if not s[key]}-({'split albums'} if not (s['split_albums'] or s['remove_album_ids']) else set())
+    return KINDS-{kind for kind,key in SWITCHES.items() if not s[key]}-({'split albums'} if not (s['split_albums'] or s['remove_album_ids']) else set())-({'metadata'} if not s.get('metadata_checks',True) else set())
 
 def filter_sql(kind='',q='',s=None):
     active=sorted(enabled_kinds(s))
@@ -144,7 +144,8 @@ def selection(body,c,conf):
     extra,more=m.v73.scope_sql(body);clause+=extra;args+=more
     if not all_rows and len(ids)<=500:
         clause+=' AND id IN ('+','.join('?' for _ in ids)+')';args=(*args,*sorted(ids))
-    selected=[];genre_values=body.get('genre_values')
+    selected=[];genre_values=body.get('genre_values');cause=body.get('cause')
+    if cause is not None and (not isinstance(cause,str) or not re.fullmatch('[a-f0-9]{32}',cause)):m.err(400,'Invalid issue cause.')
     if genre_values is not None:
         if not isinstance(genre_values,list) or len(genre_values)>20 or any(not isinstance(x,str) or len(x)>500 for x in genre_values):m.err(400,'Invalid source genre group.')
         genre_values=sorted(genre_values)
@@ -152,6 +153,7 @@ def selection(body,c,conf):
     for r in c.execute('SELECT id,body FROM v7_issues'+clause+' ORDER BY json_extract(body,\'$.path\'),id',args):
         if (all_rows and r[0] not in excluded) or (not all_rows and r[0] in ids):
             item=json.loads(r[1])
+            if cause and m.v13.cause_key(item)!=cause:continue
             if genre_values is not None and (item['kind'] not in ('incorrect genres','missing genres','inconsistent genres') or values.get(item['path'])!=genre_values):continue
             selected.append(item)
     return selected
@@ -214,22 +216,19 @@ def create_plan(body:dict,req:Request):
     if action=='fix' and body.get('learn_genre') is True:
         with m.db() as c:
             sources={path:json.loads(raw or '[]') for path,raw in c.execute("SELECT path,json_extract(body,'$.values.genre') FROM v7_files")}
-        if summary['fast']:
-            choices={}
-            for p in plans:
-                values=sources.get(p['path'],[]);target=p['changes'].get('genre')
-                if target and values and any(x.strip() for x in values) and not (len(values)==1 and values[0] in conf['genres']):
-                    key=m.v76.combo_key(values)
-                    if len(key)<=2400 and len(values)<=20:choices.setdefault(key,set()).add(target)
-            rules=[{'action':'learn','key':key,'target':next(iter(targets)),'previous':conf['genre_combinations'].get(key)} for key,targets in choices.items() if len(targets)==1 and conf['genre_combinations'].get(key)!=next(iter(targets))]
-            if rules:m.v76.rule_settings(conf,rules);summary['genre_rules']=rules
-        else:
-            for p in plans:
-                values=sources.get(p['path'],[]);source=values[0] if len(values)==1 else '';p['learn_genre']=bool(p['changes'].get('genre') and source and t.gr.normalize(source) not in t.approved_map(tuple(conf['genres'])) and len(source)<=120 and not re.search(r'[;,|/]',source))
+        choices={}
+        for p in plans:
+            values=m.v13.learning_source(p['path'],p['signature'],sources.get(p['path'],[]));target=p['changes'].get('genre')
+            if target and values and any(x.strip() for x in values) and not (len(values)==1 and values[0] in conf['genres']):
+                key=m.v76.combo_key(values)
+                if len(key)<=2400 and len(values)<=20 and all(len(x)<=500 for x in values):choices.setdefault(key,[]).append((p,target))
+        for key,entries in choices.items():
+            if len({target for p,target in entries})==1:
+                for p,target in entries:p['learn_genre']=True
     return save_draft(u,summary,plans)
 
 def save_draft(u,summary,plans):
-    summary['repair_revision']=120
+    summary['repair_revision']=130
     if not plans and not summary.get('genre_rule') and not summary.get('genre_rules'):return summary|{'id':None}
     ident=summary['id']
     with m.db() as c:
@@ -268,7 +267,7 @@ def apply(body:dict,req:Request):
         row=c.execute('SELECT * FROM v72_plans WHERE id=?',(ident,)).fetchone()
         if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
         data=json.loads(row['body']);summary=data['summary']
-        if summary['action']=='fix' and summary.get('repair_revision')!=120:m.err(409,'Repair policy changed. Scan and select again.')
+        if summary['action']=='fix' and summary.get('repair_revision')!=130:m.err(409,'Repair policy changed. Scan and select again.')
         if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
         if summary['action']=='fix' and summary['eligible'] and not v.write_enabled():m.err(409,'Music library writes are disabled.')
         queued=m.v76.queued_genres(c) if summary.get('genre_groups') or summary.get('genre_group') else {}
@@ -297,7 +296,7 @@ def run_batch(job):
         if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
         data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
     action=data['summary']['action'];items=data['items'];
-    if action=='fix' and data['summary'].get('repair_revision')!=120:
+    if action=='fix' and data['summary'].get('repair_revision')!=130:
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled' WHERE id=?",(ident,))
         m.err(409,'Old repair plan cancelled. Scan and select again.')
     errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=checked=moved=0;last=0;conf=t.settings();start=time.monotonic()
@@ -391,7 +390,25 @@ def auto_scan_tick(last_probe):
     conf=t.settings();scan=t.state();now=m.now();root=v.music_root()
     if not root:return last_probe
     with m.db() as c:
-        if c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status') IN ('queued','running') LIMIT 1").fetchone():return last_probe
+        if c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status')='running' OR (json_extract(body,'$.status')='queued' AND json_extract(body,'$.kind')='scan') LIMIT 1").fetchone():return last_probe
+        backlog=bool(c.execute("SELECT 1 FROM v7_jobs WHERE json_extract(body,'$.status')='queued' LIMIT 1").fetchone())
+    if backlog:
+        if not (conf['prioritize_imports'] and conf['enabled'] and m.config()):return last_probe
+        if conf['auto_apply'] and v.write_enabled() and m.v73.repair_allowed(conf) and now-(scan.get('finished') or 0)>=30:
+            with m.db() as c:due=m.v12auto.pending_due(c)+m.v12auto.genre_due(c,conf)
+            if due:
+                try:t.job_enqueue('scan','automatic tagger',{'full':False,'apply':True,'new_only':True,'reason':'Deferred imports first','priority':'import','artists':sorted({Path(p).parts[0] for p in due})})
+                except m.HTTPException:pass
+                return last_probe
+        if not (conf['watch_changes'] and time.monotonic()-last_probe>=60):return last_probe
+        last_probe=time.monotonic()
+        try:probe=change_probe(root)
+        except OSError:return last_probe
+        t.put('v7_runtime','watch',probe)
+        if probe['changed'] and not probe['errors']:
+            try:t.job_enqueue('scan','automatic tagger',{'full':False,'apply':conf['auto_apply'] and v.write_enabled(),'new_only':True,'reason':'New imports first','priority':'import','artists':probe.get('artists') or None})
+            except m.HTTPException:pass
+        return last_probe
     pending=t.obj('v7_runtime','quick-refresh',{}) or {}
     if pending.get('pending') and now-pending.get('updated',now)>=4:
         try:t.job_enqueue('scan','repair refresh',{'full':False,'apply':False,'artists':pending.get('artists')});t.put('v7_runtime','quick-refresh',{'pending':False,'updated':now})

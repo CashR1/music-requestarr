@@ -1,3 +1,18 @@
+# Upgrade to v0.13.0 from v0.12.0
+
+1. Finish active maintenance jobs and back up Requestarr's /data volume. A music dataset snapshot is recommended before bulk tag changes.
+2. Extract this ZIP over the Git checkout, including hidden .github files. Commit and push, then create the v0.13.0 tag. Wait for the Publish container workflow to finish.
+3. Update only your container image:
+
+       image: ghcr.io/cashr1/music-requestarr:0.13.0
+
+   Keep the current /data, /music and read-only Navidrome history mounts and all existing connection credentials.
+4. Open Automatic Tagger. Choose the Library Fixes categories you want enabled and save configuration. Artist-prefixed Singles alias recognition is enabled by default; it is also configurable in Singles settings.
+5. Run an incremental Preview scan. Go to Library Fixes > Missed singles; use By cause to inspect the alias findings and apply Repair Singles completely. Do not move review-only album evidence or collision findings without resolving them.
+6. Read [feature notes](FEATURES-v0.13.0.md). Review repair history after any bulk job. Old unexecuted repair plans from a prior policy require a new selection. No Navidrome YAML or metadata grouping changes are necessary for this upgrade.
+
+---
+
 # Upgrade to v0.12.0 from v0.11.0
 
 1. Finish active library repair jobs. Back up the existing Requestarr /data volume and, if available, snapshot the music dataset. Keep your existing mounts, credentials, UID/GID and environment.

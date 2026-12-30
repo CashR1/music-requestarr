@@ -227,6 +227,7 @@ def mixes(req:Request):
     name=m.who(req)['name'];m.rate(req,'v10mixes',name,30,60);day=m.day_utc()
     with m.db() as c:
         cached=[json.loads(r[0]) for r in c.execute('SELECT body FROM v10_mixes WHERE name=? AND day=? AND json_extract(body,"$.description") NOT LIKE "Custom%" ORDER BY rowid',(name,day))]
+    cached=[x for x in cached if not x.get('description','').startswith('Discovery: ')]
     if cached:return {'mixes':cached}
     genres,_=taste(name);played=lifetime(name);out=[]
     def add(title,note,songs):
@@ -285,6 +286,7 @@ def profile_data(name,private=False):
     d={'name':name,'display_name':name,'bio':'','favorite':'','share_wrapped':True,'avatar':False,'banner':False}
     if r:d.update(json.loads(r[0]));d.update(avatar=bool(r[1]),banner=bool(r[2]))
     if not private:d.pop('share_wrapped',None)
+    if private or v5.prefs(name)['showcase']:d['achievement_showcase']=m.v13listen.showcase_data(name)
     return d
 def image_bytes(value,kind):
     if not isinstance(value,str) or len(value)>2800000:m.err(400,'Image must be under 2 MB.')
@@ -325,7 +327,7 @@ def profile_image(req:Request,name:str,kind:str='avatar'):
 def community(req:Request,year:int=0):
     viewer=m.who(req)['name'];m.rate(req,'v10community',viewer,20,60);year=year or dt.date.today().year
     if not 1970<=year<=2099:m.err(400,'Invalid year.')
-    mine,_=taste(viewer)
+    mine,mine_artists=taste(viewer)
     with m.db() as c:names=[r[0] for r in c.execute('SELECT name FROM users WHERE enabled=1 ORDER BY name LIMIT 200')]
     people=[];shared=[]
     for name in names:
@@ -335,9 +337,9 @@ def community(req:Request,year:int=0):
         with m.db() as c:
             xp,level,_,titles=v5.user_xp(c,name)
             d.update(level=level,title=p['title'] if p['title'] in titles else titles[-1],achievements=c.execute('SELECT COUNT(*) FROM v5_awards WHERE name=?',(name,)).fetchone()[0]+c.execute('SELECT COUNT(*) FROM v4_badges WHERE name=?',(name,)).fetchone()[0])
-        if p['share_taste'] and v5.prefs(viewer)['share_taste'] and name!=viewer and mine:
-            other,_=taste(name);keys=set(mine)|set(other);a=sum(mine.values());b=sum(other.values())
-            if b:d['match']=round(100*sum(min(mine[k]/a,other[k]/b) for k in keys))
+        if p['share_taste'] and v5.prefs(viewer)['share_taste'] and name!=viewer and (mine or mine_artists):
+            other,other_artists=taste(name);d['shared_taste']=m.v13listen.shared_taste((mine,mine_artists),(other,other_artists));keys=set(mine)|set(other);a=sum(mine.values());b=sum(other.values())
+            if a and b:d['match']=round(100*sum(min(mine[k]/a,other[k]/b) for k in keys))
         lv=m.v11.listener_level(name);d.update(level=lv['level'],title=lv['title'],achievements=lv['earned'])
         people.append(d)
         if profile_data(name,True)['share_wrapped']:

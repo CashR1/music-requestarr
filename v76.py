@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from fastapi import Request
 import app as m
+import release11
 import v6 as v
 import v7 as t
 import v72
@@ -82,7 +83,7 @@ def genre_context(rows,conf=None):
         parts=Path(path).parts
         if not parts:continue
         artist[parts[0]][values[0]]+=1
-        if len(parts)>2 and parts[1].casefold()!='singles':album['/'.join(parts[:2])][values[0]]+=1
+        if len(parts)>2 and not release11.singles_folder(path,conf.get('singles_aliases',True)):album['/'.join(parts[:2])][values[0]]+=1
     def strong(c,minimum):
         top=c.most_common(1)[0]
         return top[0] if top[1]>=minimum and top[1]/sum(c.values())>=.75 else None

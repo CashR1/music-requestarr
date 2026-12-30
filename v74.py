@@ -18,6 +18,7 @@ def events(rows):
     try:
         with m.db() as c:
             c.executemany('INSERT INTO v74_events(ts,kind,path,body) VALUES(?,?,?,?)',[(m.now(),kind,path,json.dumps(body,ensure_ascii=False)) for kind,path,body in rows])
+            m.v13.track_events(c,rows)
             c.execute('DELETE FROM v74_events WHERE id <= (SELECT COALESCE(MAX(id),0)-3000 FROM v74_events)')
     except Exception:LOG.exception('Could not store tagger activity')
 

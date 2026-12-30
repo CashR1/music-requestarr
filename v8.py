@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import Request
 import app as m
+import release11
 import v6 as v
 import v7 as t
 import v78
@@ -43,7 +44,7 @@ def release_conflicts(found, conf, uncertain=lambda p:False):
     groups=defaultdict(list)
     for rel,info in found.items():
         p=Path(rel)
-        if len(p.parts)>=3 and p.parts[1].casefold()!='singles':
+        if len(p.parts)>=3 and not release11.singles_folder(rel,conf.get('singles_aliases',True)):
             groups['/'.join(p.parts[:2])].append((rel,info))
     out=[]
     for scope,rows in groups.items():

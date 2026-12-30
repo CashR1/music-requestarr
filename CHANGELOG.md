@@ -1,3 +1,11 @@
+# v0.13.0
+
+- Category-level issue switches, canonical Singles folder alias support and protected album handling.
+- Priority for new imports, repair history, recently imported release summaries and verified exact genre learning.
+- Quick artist/cause grouping, cause-scoped actions, specific reasons and live issue counters.
+- Time machine, taste evolution, personal records, additional listening mixes and pinned achievement collections.
+- Shared listening taste and smoother maintenance UI with global progress.
+
 # v0.12.0
 
 - Scope Lidarr import protection to identified artist folders and independent release-group IDs. Unknown queue scopes defer rather than guess.

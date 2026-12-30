@@ -1,6 +1,6 @@
-# Music Requestarr v0.12.0
+# Music Requestarr v0.13.0
 
-**Native metadata engine and artwork manager.** Read [V0.12 features and limits](FEATURES-v0.12.0.md) and [upgrade instructions](UPGRADE.md) before deployment. Incremental watching defaults on; preview scanning works with a read-only music mount. Tag-only repairs default to no permanent backup; see the backup policy. Stop the old Music Tagger before enabling writes.
+**Native metadata engine and artwork manager.** Read [V0.13 features and limits](FEATURES-v0.13.0.md) and [upgrade instructions](UPGRADE.md) before deployment. Incremental watching defaults on; preview scanning works with a read-only music mount. Tag-only repairs default to no permanent backup; see the backup policy. Stop the old Music Tagger before enabling writes.
 
 ## Overview
 
@@ -8,16 +8,16 @@
 
 Search for an artist, request the entire eligible discography, and keep future releases monitored. Listeners use their existing Navidrome accounts; administrators control access, quotas and approvals. The interface uses system typography, rounded glass-inspired panels, configurable accents, animated discovery and listening experiences, and locally generated abstract artwork fallbacks.
 
-**Status:** v0.12.0 alpha. See [V0.12.0 features](FEATURES-v0.12.0.md) and [upgrade instructions](UPGRADE.md). Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
+**Status:** v0.13.0 alpha. See [V0.13.0 features](FEATURES-v0.13.0.md) and [upgrade instructions](UPGRADE.md). Tested against simulated service responses; live integration testing is needed before public production use. This project is not affiliated with Navidrome, Lidarr or Soularr.
 
 ![v0.1 Discover screen with demonstration data](docs/discover.png)
 
 [First-run setup preview](docs/setup.png)
 
 
-## What's new in v0.12.0
+## What's new in v0.13.0
 
-Automatic maintenance now scopes import protection to verified artists and releases, targets affected artist folders, schedules retries with backoff, and runs independent artist repairs concurrently. Wrapped adds detailed period analytics and aggregate sharing. Profiles show tiered mineral achievement collections and library milestones use completed filesystem scans. Repair menu help appears on hover or focus, and automatic tagging has a live queue and artist/release exceptions. See [full feature notes](FEATURES-v0.12.0.md) and [upgrade steps](UPGRADE.md).
+Automatic Tagger now offers category switches for every issue type, recognizes artist-prefixed Singles folders, prioritizes new imports between jobs and shows searchable repair history and import summaries. Library Fixes has quick Artist/Cause grouping and live counts. My Music adds historical mixes and personal records; profiles support pinned achievements and Community shows shared listening taste with mutual opt-in. See [full feature notes](FEATURES-v0.13.0.md) and [upgrade steps](UPGRADE.md).
 
 ## What's new in v0.8.0
 
@@ -172,7 +172,7 @@ For upgrades, back up the persistent named volume and edit the image version in 
 
 ## Publishing (maintainers)
 
-Push the extracted repository (including hidden `.github` and `.gitignore` files) to a GitHub repository named `music-requestarr`. The CI workflow tests each push. Create a GitHub release/tag such as `v0.12.0` targeting the tested main branch. The included Publish container workflow runs tests and publishes version `0.12.0` and `latest` to `ghcr.io/<lowercase-owner>/music-requestarr`. It uses GitHub Actions' built-in token with package write permission; no personal token is required. The workflow targets amd64 and arm64; successful remote builds are required to verify these platforms. After the first publication, open the package settings and change visibility to Public if necessary (public repository visibility alone does not guarantee public package visibility). Use a pinned version for installations. For future releases, update `VERSION` in `app.py` and the changelog, commit, test, then create a new version tag. Review action versions and consider pinning actions to reviewed commit SHAs before production release. Do not publish real `.env` files, tokens, database backups or private configuration. The older setup screenshot is retained as a reference for the first-run workflow.
+Push the extracted repository (including hidden `.github` and `.gitignore` files) to a GitHub repository named `music-requestarr`. The CI workflow tests each push. Create a GitHub release/tag such as `v0.13.0` targeting the tested main branch. The included Publish container workflow runs tests and publishes version `0.13.0` and `latest` to `ghcr.io/<lowercase-owner>/music-requestarr`. It uses GitHub Actions' built-in token with package write permission; no personal token is required. The workflow targets amd64 and arm64; successful remote builds are required to verify these platforms. After the first publication, open the package settings and change visibility to Public if necessary (public repository visibility alone does not guarantee public package visibility). Use a pinned version for installations. For future releases, update `VERSION` in `app.py` and the changelog, commit, test, then create a new version tag. Review action versions and consider pinning actions to reviewed commit SHAs before production release. Do not publish real `.env` files, tokens, database backups or private configuration. The older setup screenshot is retained as a reference for the first-run workflow.
 
 ## How artist monitoring works
 
