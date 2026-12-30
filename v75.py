@@ -31,7 +31,7 @@ def group_preview_row(row, raw, summary, conf):
             if suggested.get('genre'):g['suggestions'][suggested['genre']]+=1
     elif kind=='missed singles':
         summary['singles'][row.get('single_reason','Review single candidate')]+=1
-    elif kind=='metadata':
+    elif kind in ('metadata','split albums'):
         for k,val in suggested.items():
             if k!='genre':summary['metadata'][(k,tags.get(k,'') or '(missing)',val)]+=1
         for k in row.get('remove',[]):summary['extra'][k]+=1

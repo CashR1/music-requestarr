@@ -1,3 +1,12 @@
+# v0.8.0
+
+- Native Music Atlas and new-artist discovery from accessible Navidrome listening samples.
+- Private listening summaries and monthly recaps; updated community, showcases and rotating weekly/seasonal challenges.
+- Detect conflicting existing regular album release and group IDs by physical folder; preserve valid IDs unless the administrator enables removal of all regular album IDs.
+- Guarded empty release folder cleanup after Singles moves; verified archival of recognized leftover cover art.
+- Daily library snapshots, change history, admin metadata search, service comparison and live job indicator.
+- Fixed Discover layout, responsive views and clearer navigation. No custom audio metadata tags.
+
 # v0.7.8
 
 - Retire custom Requestarr album ID writes; detect and remove existing IDs and conflicting album/release identity fields on confirmed singles.

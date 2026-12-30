@@ -1,3 +1,19 @@
+# Upgrade to v0.8.0 from v0.7.8
+
+1. Finish active maintenance jobs. Save your existing TrueNAS configuration and persistent /data volume. Keep your installed application name, volume, UID/GID, music and Soularr mounts and connection settings.
+2. Extract the v0.8.0 ZIP over your existing repository (preserve .git and include .github). Commit everything, push and publish tag v0.8.0. Wait for GitHub Actions to build the container. Then change only the image line in your existing TrueNAS YAML:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.8.0
+   ```
+
+3. Start the updated application. Existing settings and accounts are preserved. Open Automatic Tagger and verify the new switches. Split regular albums and its auto-fix are enabled by default, subject to your master write and repair switches. Removal of all regular-album IDs is OFF by default. Empty folder cleanup and sidecar archival default on. You may disable any of them; cleanups are still constrained to release folders and governed by write access, settling and import protection. A preview or full scan detects issues without writing. To repair older albums, select Split albums in Library Fixes and choose Remove conflicting album IDs, or use the configured Run automatic fixes action.
+4. Leave the standard Navidrome grouping expression intact if you already migrated in v0.7.8. It uses the existing release ID first and standard artist/album/album-version fallback otherwise. Do not reintroduce Requestarr ID aliases. If you strip all regular release IDs, shared album titles for one artist can merge if album version is identical; pilot the behavior before a library-wide sweep. Navidrome and Lidarr reindexing and playback history behavior depend on the actual installation. See the previous upgrade instructions below.
+5. Open Library Fixes > Empty folders to review historical empty folders. Verify any archived artwork under /data/v8-sidecars. No audio is deleted by the folder cleanup. Tagging and file moves retain the existing backup policy, and tag-only changes without backups cannot be undone.
+6. Sign out and in if Navidrome-backed listening or Atlas needs a renewed session. Use Library dashboard after a successful scan to start tracking growth. Keep the old standalone Music Tagger disabled.
+
+---
+
 # Upgrade to v0.7.8 from v0.7.7
 
 1. Finish or cancel existing repairs before upgrading. Extract this ZIP over the existing repository, preserving .git. Commit, push, create tag v0.7.8 and wait for CI/GHCR publishing. Keep the existing TrueNAS YAML, /data volume, /music mount, UID, ACL, API keys and write settings. Update only the image.

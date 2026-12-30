@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.7.8'
+VERSION = '0.8.0'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -875,7 +875,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.7.8 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.8.0 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
@@ -1112,6 +1112,7 @@ def clear_listening(body:dict,req:Request):
     if body.get('confirm') is not True:err(400,'Confirmation required.')
     with db() as c:
         c.execute('DELETE FROM v4_listening_daily WHERE name=?',(u['name'],))
+        c.execute('DELETE FROM v8_listening WHERE name=?',(u['name'],))
         c.execute("DELETE FROM v5_awards WHERE name=? AND badge IN ('Genre atlas','Sound atlas')",(u['name'],))
         c.execute("DELETE FROM v4_badges WHERE name=? AND badge IN ('First snapshot','Listening explorer','Eclectic ear','Genre traveler','Genre navigator','Observed listener','Heavy rotation')",(u['name'],))
     return {'cleared':True}
@@ -1137,3 +1138,6 @@ import v74
 SCHEMA += v74.SCHEMA
 import v75
 import v76
+
+import v8
+SCHEMA += v8.SCHEMA

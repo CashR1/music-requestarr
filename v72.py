@@ -17,12 +17,12 @@ CREATE INDEX IF NOT EXISTS v72_issues_path ON v7_issues(json_extract(body,'$.pat
 CREATE INDEX IF NOT EXISTS v72_issues_kind ON v7_issues(json_extract(body,'$.kind'));
 CREATE INDEX IF NOT EXISTS v72_repairs_time ON v7_repairs(json_extract(body,'$.ts'));
 """
-KINDS={'missed singles','incorrect genres','missing genres','inconsistent genres','metadata','duplicates','low quality','corrupted audio','missing artwork'}
+KINDS={'missed singles','incorrect genres','missing genres','inconsistent genres','metadata','duplicates','low quality','corrupted audio','missing artwork','split albums'}
 SWITCHES={'missed singles':'singles','incorrect genres':'genre','missing genres':'missing_genre','inconsistent genres':'album_genre_consistency','duplicates':'duplicates','low quality':'quality','corrupted audio':'corrupt','missing artwork':'missing_art'}
 
 def enabled_kinds(s=None):
     s=s or t.settings()
-    return KINDS-{kind for kind,key in SWITCHES.items() if not s[key]}
+    return KINDS-{kind for kind,key in SWITCHES.items() if not s[key]}-({'split albums'} if not (s['split_albums'] or s['remove_album_ids']) else set())
 
 def filter_sql(kind='',q='',s=None):
     active=sorted(enabled_kinds(s))
@@ -59,13 +59,14 @@ GENRE_KINDS={'incorrect genres','missing genres','inconsistent genres'}
 GENRE_ACTIONS={'genre','genre_auto','genre_artist','genre_clear'}
 SINGLE_ACTIONS={'singles_folder','singles_tags','singles_both','singles_ids'}
 META_ACTIONS={'metadata_artist','metadata_albumartist','metadata_cleanup','metadata_normalize','metadata_credits','metadata_custom'}
-OPERATIONS={'','bulk_edit'}|GENRE_ACTIONS|SINGLE_ACTIONS|META_ACTIONS
+OPERATIONS={'','bulk_edit','split_album'}|GENRE_ACTIONS|SINGLE_ACTIONS|META_ACTIONS
 
 def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation='',info=None,context=None,bulk_changes=None):
     """One registry for per-file, group and all-matching repairs."""
     path=row.get('path','');sig=row.get('signature');kind=row.get('kind');parts=Path(path).parts
     if kind not in enabled_kinds(conf) or not row.get('repairable') or not isinstance(sig,list) or len(sig)!=2 or not parts:return None
-    if kind not in GENRE_KINDS|{'missed singles','metadata'} and operation!='bulk_edit':return None
+    if kind not in GENRE_KINDS|{'missed singles','metadata','split albums'} and operation!='bulk_edit':return None
+    if operation=='split_album' and kind!='split albums':return None
     if operation in GENRE_ACTIONS and kind not in GENRE_KINDS:return None
     if operation in SINGLE_ACTIONS and kind!='missed singles':return None
     if operation in META_ACTIONS and kind!='metadata':return None
@@ -104,6 +105,8 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation='',info
             changes.update({k:parts[0] for k in ('artist','albumartist') if conf[k]})
         # If the index was generated before v0.7.8, fresh inspection adds actual IDs.
         remove=remove if single_group else []
+    elif kind=='split albums':
+        changes={};remove=list(row.get('remove') or [])
     elif kind=='metadata':
         changes={k:x for k,x in changes.items() if conf.get('title_cleanup' if k=='title' else k,True)}
         remove=v78.enabled_removals(remove,conf)
@@ -117,7 +120,7 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation='',info
         elif operation=='metadata_custom':changes={};remove=[k for k in remove if v78.old_custom(k)]
     changes={k:x for k,x in changes.items() if k in t.TAG_KEYS and isinstance(x,str) and x.strip() and len(x)<=300 and not any(ord(c)<32 for c in x) and (k!='genre' or x in conf['genres'])}
     if not changes and not remove and not clear and not move and not single_group:return None
-    return {'path':path,'signature':sig,'changes':changes,'remove':remove,'move':move,'single_group':single_group,'clear':clear,'source_ids':[row['id']]}
+    return {'path':path,'signature':sig,'changes':changes,'remove':remove,'move':move,'single_group':single_group,'split_album':kind=='split albums','clear':clear,'source_ids':[row['id']]}
 
 def selection(body,c,conf):
     kind=body.get('kind','');q=body.get('q','')
@@ -162,10 +165,18 @@ def create_plan(body:dict,req:Request):
         return scope_edit_plan(body,u,conf)
     with m.db() as c:
         rows=selection(body,c,conf)
+        if action=='fix' and operation in ('','split_album'):
+            scopes={r.get('release_scope') for r in rows if r['kind']=='split albums'}
+            if scopes:
+                seen={r['id'] for r in rows}
+                for raw, in c.execute("SELECT body FROM v7_issues WHERE json_extract(body,'$.kind')='split albums' AND id NOT IN (SELECT id FROM v71_dismissed)"):
+                    r=json.loads(raw)
+                    if r.get('release_scope') in scopes and r['id'] not in seen:rows.append(r);seen.add(r['id'])
         locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
         indexed={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_files')} if operation in ('metadata_normalize','genre_artist','bulk_edit') else {}
     if operation in GENRE_ACTIONS:rows=[r for r in rows if r['kind'] in GENRE_KINDS]
     elif operation.startswith('singles_'):rows=[r for r in rows if r['kind']=='missed singles']
+    elif operation=='split_album':rows=[r for r in rows if r['kind']=='split albums']
     elif operation.startswith('metadata_'):rows=[r for r in rows if r['kind']=='metadata']
     if not rows:m.err(409,'No matching active issues. Refresh first.')
     plans=[];skipped=0
@@ -183,7 +194,7 @@ def create_plan(body:dict,req:Request):
                     conflicts.add(p['path']);continue
                 if set(prior.get('clear',[])) & set(p['changes']) or set(p.get('clear',[])) & set(prior['changes']):
                     conflicts.add(p['path']);continue
-                prior['clear']=sorted(set(prior.get('clear',[])+p.get('clear',[])));prior['single_group']=prior.get('single_group',False) or p.get('single_group',False)
+                prior['clear']=sorted(set(prior.get('clear',[])+p.get('clear',[])));prior['single_group']=prior.get('single_group',False) or p.get('single_group',False);prior['split_album']=prior.get('split_album',False) or p.get('split_album',False)
                 prior['changes'].update(p['changes']);prior['remove']=sorted(set(prior['remove']+p['remove']));prior['move']|=p['move'];prior['source_ids']+=p['source_ids']
             else:grouped[p['path']]=p
         plans=[p for k,p in grouped.items() if k not in conflicts]
@@ -395,6 +406,7 @@ def auto_scan_tick(last_probe):
         reason='Scheduled full scan';full=True
     elif scanned.get('value')!=stamp:reason='Configuration change'
     elif conf['scheduled_scan'] and elapsed>=conf['interval_minutes']*60:reason='Scheduled incremental check'
+    elif conf['empty_folders'] and conf['auto_empty_folders'] and apply and elapsed>=3600:reason='Empty-folder maintenance'
     elif pending_auto and apply and m.v73.repair_allowed(conf) and elapsed>=300:reason='Deferred new-file repairs'
     elif enrichment.get('pending') and elapsed>=300:
         reason='New genre evidence'

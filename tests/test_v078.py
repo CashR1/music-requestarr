@@ -107,7 +107,7 @@ class RepairV78(unittest.TestCase):
             self.assertEqual(plan['eligible'],1)
             self.assertEqual(self.apply(plan)['status'],'complete')
             moved=self.root/'A'/'Singles'/'One.flac'
-            self.assertTrue(FLAC(moved).pictures);self.assertTrue((a.parent/'cover.png').exists())
+            self.assertTrue(FLAC(moved).pictures);self.assertFalse(a.parent.exists());self.assertTrue(list((m.DATA/'v8-sidecars').rglob('*-cover.png')))
             self.assertTrue(b.exists());self.assertIn('musicbrainz_albumid',FLAC(b))
             ledger=self.client.get('/api/v78/moved-files').json();self.assertEqual(ledger['total'],1)
             self.assertEqual(ledger['rows'][0]['destination'],'A/Singles/One.flac')

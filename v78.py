@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import v77
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 # Compact names include native ID3 frames, Vorbis comments and MP4 atoms.
 # Never include TPE1/TPE2, ©ART/aART or the canonical ARTIST/ALBUMARTIST.
 def norm(key):
@@ -59,7 +59,8 @@ def identity_info(raw,values):
     data=v77.identity_info(raw,values)
     tags=getattr(raw,'tags',None) or {}
     data.update(version=INDEX_VERSION, conflicting=[str(k) for k in tags.keys() if category(k)=='singles_identity'],
-                custom=[str(k) for k in tags.keys() if category(k)=='cleanup_requestarr_id'])
+                custom=[str(k) for k in tags.keys() if category(k)=='cleanup_requestarr_id'],
+                release_values={str(k):v77._text(val)[:20] for k,val in tags.items() if category(k)=='singles_identity'})
     # A one-track folder with a disc total of 2 is not a standalone single.
     for key,val in tags.items():
         if norm(key) in ('disctotal','totaldiscs','totaldiscnumber'):

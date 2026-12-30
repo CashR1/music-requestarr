@@ -36,6 +36,7 @@ DEFAULT=dict(repair_workers=2,learn_genre_corrections=False,genre_combinations={
  singles=True,singles_metadata=True,singles_identity=True,singles_folder=True,auto_singles=True,autofix_singles_identity=True,auto_single_move=True,duplicates=False,corrupt=True,quality=False,missing_art=False,
  protect_imports=True,nav_rescan=True,min_bitrate=192,settle_minutes=15,genres=GENRES,mappings=MAPPING,
  artwork_local=True,artwork_deezer=True,artwork_fanart=True,artwork_caa=True)
+DEFAULT.update(split_albums=True,autofix_split_albums=True,remove_album_ids=False,autofix_remove_album_ids=False,empty_folders=True,auto_empty_folders=True,cleanup_sidecars=True)
 DEFAULT.update({k:True for flag in v78.META_FLAGS for k in (flag,'autofix_'+flag)})
 # Existing settings are respected; old custom grouping is superseded by a fresh index.
 JOB_LOCK=threading.RLock()
@@ -259,7 +260,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False):
         dismissed=set(dismissal_rows);rediscovered=set()
         manual_locks={r[0]:json.loads(r[1]) for r in c.execute('SELECT path,body FROM v7_manual')}
     found={};changed_paths=set();folders=defaultdict(list);candidates=[];uncertain_dirs=set();uncertain_files=set();unsafe_folders=set()
-    last_update=0;activity=[]
+    last_update=0;activity=[];release_dirs=[]
     def cancelled():return SCAN_CANCEL.is_set()
     def progress(force=False):
         nonlocal last_update
@@ -295,6 +296,7 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False):
         for directory,dirs,files in os.walk(root,followlinks=False,onerror=walk_error):
             if cancelled():return finish_cancel()
             folder=Path(directory);stats['folders']+=1;stats['current']=relative(folder)
+            if len(folder.relative_to(root).parts)==2:release_dirs.append(folder)
             keep_dirs=[]
             for d in dirs:
                 if d.startswith('.'):continue
@@ -451,6 +453,22 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False):
                         edits.update(artist=parts[0],albumartist=parts[0])
                         remove=sorted(set(remove+single_remove))
                     if edits or remove or move or group or strip_genre:planned.append({'path':rel,'signature':info['signature'],'changes':edits,'remove':remove,'move':move,'single_group':group,'clear':['genre'] if strip_genre else []})
+        # Release IDs are normalized only across a coherent album folder.
+        album_issues=m.v8.release_conflicts(found,s,uncertain)
+        issues.extend(album_issues)
+        if apply and s['auto_apply'] and only not in ('genre','singles'):
+            by_path={p['path']:p for p in planned}
+            active_scopes={r['release_scope'] for r in album_issues} if not new_only else {'/'.join(Path(p).parts[:2]) for p in set(changed_paths)|set(pending_auto)}
+            for row in album_issues:
+                if row['id'] in dismissed or row['release_scope'] not in active_scopes:continue
+                if not (s['split_albums'] and s['autofix_split_albums'] and row['release_conflict'] or s['remove_album_ids'] and s['autofix_remove_album_ids']):continue
+                if row['path'] in by_path:
+                    plan=by_path[row['path']]
+                    if plan.get('move') or plan.get('single_group'):continue
+                    plan['remove']=sorted(set(plan['remove']+row['remove']));plan['split_album']=True
+                else:
+                    plan={'path':row['path'],'signature':row['signature'],'changes':{},'remove':row['remove'],'move':False,'split_album':True,'clear':[]}
+                    planned.append(plan);by_path[row['path']]=plan
         for matches in dups.values():
             if len(matches)>1:
                 matches=sorted(matches,key=lambda r:(not found[r]['lossless'], -found[r]['bitrate'],r))
@@ -489,6 +507,12 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False):
         if stats['error_count']:
             stats.update(message='Partial scan. Prior records for inaccessible paths retained; automatic writes deferred until a clean scan.',failure_streak=previous.get('failure_streak',0)+1)
         else:stats['failure_streak']=0
+        # A preview only updates findings and snapshots; automatic writes run below.
+        folder_rows=[]
+        if not stats['error_count']:
+            folder_rows=m.v8.scan_folders(root,release_dirs,s)
+            try:m.v8.record_scan(found,old,stats)
+            except Exception:LOG.exception('Could not save daily library snapshot')
         if apply and new_only and not m.v73.repair_allowed(s):stats['deferred']=len(planned);stats['message']='Automatic repair window closed; new-file repairs remain queued.'
         if apply and s['enabled'] and s['auto_apply'] and v.write_enabled() and not stats['error_count'] and (not new_only or m.v73.repair_allowed(s)):
             stats.update(status='running',phase='Applying automatic repairs',phase_done=0,phase_total=min(250,len(planned)));progress(True)
@@ -509,6 +533,12 @@ def scan_library(full=False,apply=False,only=None,refresh=False,new_only=False):
                         break
                 progress()
             stats['remaining_plans']=max(0,len(planned)-250)
+            if s['empty_folders'] and s['auto_empty_folders'] and only not in ('genre','metadata','singles') and not cancelled():
+                for row in folder_rows[:250]:
+                    if cancelled():break
+                    try:m.v8.cleanup_one(row,'automatic tagger');stats['folders_removed']=stats.get('folders_removed',0)+1
+                    except Exception as e:
+                        if 'Lidarr queue' in str(getattr(e,'detail',e)):break
             if stats['repaired']:
                 # Keep original scan metrics while refreshing issue records after writes.
                 stats.update(phase='Refreshing repaired files',phase_total=None);progress(True)
@@ -603,7 +633,10 @@ def inspect_plan(body):
     if single_group and not conf['singles_identity']:m.err(409,'Singles metadata cleanup is disabled.')
     if (single_group or move) and not confirmed:m.err(409,'Not a confirmed standalone single; review the release first.')
     if move and (inside or not one_file or protected):m.err(409,'Only an unprotected one-file release can be moved.')
+    split_album=body.get('split_album') is True
+    if split_album and (not (conf['split_albums'] or conf['remove_album_ids']) or inside or tagged or move or single_group or len(rel.parts)<3):m.err(409,'Regular album ID cleanup is disabled or this is not a regular album.')
     allowed=set(info.get('extra',[]))
+    if split_album:allowed.update(m.v8.release_keys(info))
     if single_group:allowed.update(v78.standard_keys(info))
     if not set(remove)<=allowed:m.err(400,'Only detected unwanted fields may be removed.')
     if single_group:
@@ -624,7 +657,7 @@ def inspect_plan(body):
         raw=File(p)
         for key in remove:
             if key in raw:info['values']['Removed: '+key]=v77._text(raw[key])[:20]
-    return {'path':str(rel),'signature':info['signature'],'current':info['tags'],'current_values':info['values'],'changes':changes,'remove':remove,'move':move,'destination':str(dest.relative_to(v.music_root())),'learn_genre':learn,'editor':editor,'clear':clear,'raw_edits':raw_edits,'single_group':single_group,'group_value':None}
+    return {'path':str(rel),'signature':info['signature'],'current':info['tags'],'current_values':info['values'],'changes':changes,'remove':remove,'move':move,'destination':str(dest.relative_to(v.music_root())),'learn_genre':learn,'editor':editor,'clear':clear,'raw_edits':raw_edits,'single_group':single_group,'split_album':split_album,'group_value':None}
 
 def digest_file(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -735,6 +768,7 @@ def repair(body,actor,manual=True):
         m.v74.events([('repair',plan['path'],{'message':'Metadata verified and file moved' if plan['move'] else 'Metadata repaired and verified','actor':actor,'changes':{k:{'before':plan['current_values'].get(k,[]),'after':[val]} for k,val in plan['changes'].items()}|{k:{'before':plan['current_values'].get(k,[]),'after':[]} for k in plan['clear']}|{'Raw: '+k:{'before':plan['current_values'].get('Raw: '+k,[]),'after':[val] if val else []} for k,val in plan['raw_edits'].items()}|({'Requestarr album identity':{'before':plan['current_values'].get('Requestarr album identity',[]),'after':[plan['group_value']] if plan['group_value'] else []}} if plan['group_value'] is not None else {}),'destination':plan['destination'],'removed':plan['remove'],'removed_values':{k:plan['current_values'].get('Removed: '+k,[]) for k in plan['remove']},'single_group':plan['single_group'],'permissions':record['permissions']})]);v.audit(actor,'metadata repaired',plan['path'])
         put('v7_runtime','rescan_pending',{'pending':True,'updated':m.now()})
         active.update(status='complete',finished=m.now(),stage='Completed',permissions=record['permissions']);m.v76.live_repair(rid,active);put('v7_runtime','active-repair',active)
+        if plan['move']:m.v8.after_move(plan['path'],actor)
         return record
     except Exception as e:
         # A verified original with no published replacement needs no orphan backup.
@@ -849,13 +883,14 @@ def process_job():
                             permission_streak=permission_streak+1 if fileops.permission_error(e) else 0
                             if permission_streak>=3:
                                 job['message']='Stopped after 3 consecutive filesystem permission errors.';break
+                elif job['kind']=='folder cleanup':job.update(m.v8.cleanup_job(job))
                 elif job['kind']=='quarantine':results=[quarantine(body,job['actor'])]
                 elif job['kind']=='undo':results=[undo_repair(body['id'],job['actor'])]
                 else:raise ValueError('Unknown maintenance job.')
             if results and job['kind'] in ('repair','quarantine','undo'):
                 try:scan_library(full=False,apply=False)
                 except Exception:job['refresh_warning']='Changes completed; scan again to refresh issues.'
-            if job['kind'] not in ('bulk fix','bulk dismiss'):job.update(status=results[0]['status'] if job['kind']=='scan' and results else 'partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
+            if job['kind'] not in ('bulk fix','bulk dismiss','folder cleanup'):job.update(status=results[0]['status'] if job['kind']=='scan' and results else 'partial' if errors and results else 'failed' if errors else 'complete',results=results,errors=errors,finished=m.now())
         except Exception as e:job.update(status='failed',errors=[{'error':str(getattr(e,'detail',e))[:300]}],finished=m.now())
         put('v7_jobs',ident,job)
         if job['kind'] not in ('bulk fix','bulk dismiss') and settings()['nav_rescan'] and (obj('v7_runtime','rescan_pending',{}) or {}).get('pending'):
@@ -987,7 +1022,7 @@ def cancel(body:dict,req:Request):
         d=obj('v7_jobs',str(body.get('id','')))
         if not d or d['status'] not in ('queued','running'):m.err(409,'Only queued jobs or running scans can be cancelled.')
         if d['status']=='running':
-            if d['kind'] not in ('scan','bulk fix','bulk dismiss'):m.err(409,'An active file repair cannot be interrupted.')
+            if d['kind'] not in ('scan','bulk fix','bulk dismiss','folder cleanup'):m.err(409,'An active file repair cannot be interrupted.')
             SCAN_CANCEL.set()
             return d|{'cancel_requested':True}
         d.update(status='cancelled',finished=m.now());put('v7_jobs',d['id'],d)
