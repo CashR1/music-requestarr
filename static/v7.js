@@ -26,8 +26,8 @@ renderNav=function(){
   const compact=!!boot.user&&localGet('mr-sidebar-compact',false);document.body.classList.toggle('v7-compact',compact);
   if(!boot.user)return;
   nav.append(v6NavRow('search','Search music','⌕',globalSearch),btn(compact?'Expand sidebar':'Collapse sidebar',()=>{localSet('mr-sidebar-compact',!compact);renderNav()},'v7-collapse'));
-  v7Group('Library',v6NavItems.filter(a=>['discover','atlas','listening','explore','collection','watchlist','calendar'].includes(a[0])));
-  v7Group('Community',v6NavItems.filter(a=>['requests','community','challenges','inbox','profile'].includes(a[0])));
+  v7Group('Library',v6NavItems.filter(a=>['discover','atlas','mymusic'].includes(a[0])));
+  v7Group('Community',v6NavItems.filter(a=>['requests','community','inbox','profile'].includes(a[0])));
   if(boot.user.admin)v7Group('Administration',v7Admin);
   nav.append(E('div',{class:'v6-account'},text('strong',boot.user.name),text('small',boot.user.admin?'Administrator':'Listener'),v6NavRow('logout','Sign out','↪',async()=>{try{await api('/logout',{});view='discover';await refresh()}catch(e){toast(e.message)}})));
   for(const el of nav.querySelectorAll('.v6-navrow'))el.title=el.textContent;

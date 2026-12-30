@@ -1,3 +1,20 @@
+# Upgrade to v0.9.0 from v0.8.0
+
+1. Finish any active tagging and repair jobs. Keep the existing /data volume, mounts, environment and UID/GID. The new private listening tables are additive.
+2. Extract the v0.9.0 repository archive over the existing repository, including hidden .github files. Commit and push. Create **v0.9.0** (three version components), wait for Publish container to succeed, then switch the TrueNAS image to:
+
+   ```yaml
+   image: ghcr.io/cashr1/music-requestarr:0.9.0
+   ```
+
+3. Reload the portal. If necessary, sign out and in again to reconnect the current Navidrome session. My Music consolidates the previous personal pages. Collection and Atlas work with your existing accessible library. Check a few albums first to initialize coverage; use the optional library-wide check in My Music > Your listening for broader completion statistics.
+4. Check Connections > AudioMuse-AI sonic connections. The integration uses the existing Navidrome plugin; it does not install another analyzer. If Navidrome does not advertise sonicSimilarity, Atlas still displays genre relationships normally.
+5. No Navidrome album grouping changes are required for this upgrade. Keep standard metadata grouping and your existing Automatic Tagger rules. Newly added listening tools never write music tags.
+
+Full details: [FEATURES-v0.9.0.md](FEATURES-v0.9.0.md).
+
+---
+
 # Upgrade to v0.8.0 from v0.7.8
 
 1. Finish active maintenance jobs. Save your existing TrueNAS configuration and persistent /data volume. Keep your installed application name, volume, UID/GID, music and Soularr mounts and connection settings.

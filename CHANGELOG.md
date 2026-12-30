@@ -1,3 +1,12 @@
+# v0.9.0
+
+- Continuous pan/zoom atlas with actual genre, artist, album and song nodes, searchable and accessible via a side inspector. Measured sonic links from compatible Navidrome AudioMuse plugins.
+- Consolidated My Music with collection, watchlist, calendar, explore, listening and private journal.
+- Distinct-track and album completion, private heatmaps and observed play-count recaps, taste evolution, daily mixes and weekly new-artist discovery.
+- Personalized listening goals, shared opt-in challenges, private friend recommendations and improved taste comparison.
+- Artist descriptions in search and verified licensed Wikipedia lead-image fallback, improved proportional genre visualization, and smooth accessible transitions.
+- No new music tags or changes to library maintenance policies.
+
 # v0.8.0
 
 - Native Music Atlas and new-artist discovery from accessible Navidrome listening samples.

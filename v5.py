@@ -42,7 +42,7 @@ PREF = dict(images='real', genres='', country='', decade='', popularity='any', s
             title='', favorite='', sections=None, motion=True)
 PHOTO_HOSTS = {'upload.wikimedia.org','assets.fanart.tv','images.fanart.tv','www.theaudiodb.com','theaudiodb.com',
                'artwork.lidarr.audio','images.lidarr.audio','cdn.lidarr.audio','images.plex.tv'}
-USER_AGENT = 'MusicRequestarr/0.8.0 (https://github.com/CashR1/music-requestarr)'
+USER_AGENT = 'MusicRequestarr/0.9.0 (https://github.com/CashR1/music-requestarr)'
 SECTIONS = DEFAULT['homepage']
 LOG = logging.getLogger('music-requestarr.v5')
 
@@ -225,6 +225,24 @@ def enrich(mid):
                                 else:d['secondary_photo']=wiki_photo
                                 break
                         except m.ServiceError:errors.append('Wikimedia Commons')
+                # Last resort: a free lead image on the verified Wikipedia page.
+                # Do not guess artist identity by name or scrape search engine images.
+                if title and not d.get('secondary_photo') and (not d.get('photo') or d.get('photo_provider')=='Lidarr'):
+                    try:
+                        w=m.public_metadata('wiki','/w/api.php',{'action':'query','prop':'pageimages','piprop':'name','pilicense':'free','titles':title,'redirects':1,'format':'json'})
+                        p=next(iter(w.get('query',{}).get('pages',{}).values()),{})
+                        file=p.get('pageimage')
+                        if isinstance(file,str) and 0<len(file)<=250:
+                            raw=m.public_metadata('commons','/w/api.php',{'action':'query','titles':'File:'+file,'prop':'imageinfo','iiprop':'url|extmetadata','iiurlwidth':640,'format':'json'})
+                            page=next(iter(raw.get('query',{}).get('pages',{}).values()),{})
+                            info=next(iter(m.dicts(page.get('imageinfo'))),{})
+                            meta=info.get('extmetadata') or {};license=plain((meta.get('LicenseShortName') or {}).get('value'),100)
+                            image=photo_url(info.get('thumburl') or info.get('url'))
+                            if image and license:
+                                candidate=dict(photo=image,photo_provider='Wikimedia Commons',photo_license=license,photo_credit=plain((meta.get('Artist') or {}).get('value'),300),photo_url='https://commons.wikimedia.org/wiki/'+quote('File:'+file.replace(' ','_'),safe=':'))
+                                if not d.get('photo'):d.update(candidate)
+                                else:d['secondary_photo']=candidate
+                    except (m.ServiceError,KeyError,TypeError,AttributeError):errors.append('Wikipedia artwork')
         except (m.ServiceError,KeyError,TypeError,AttributeError):errors.append('MusicBrainz')
     # Retain last known good data during outages, but never emit disabled-provider values.
     if errors:

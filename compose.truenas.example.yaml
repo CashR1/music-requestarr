@@ -1,6 +1,6 @@
 services:
   music-requestarr:
-    image: ghcr.io/YOUR_GITHUB_USERNAME/music-requestarr:0.8.0
+    image: ghcr.io/YOUR_GITHUB_USERNAME/music-requestarr:0.9.0
     container_name: music-requestarr
     ports:
       - "19473:8080"
