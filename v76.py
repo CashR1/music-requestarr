@@ -105,8 +105,14 @@ def genre_index(conf,c):
     rows=[];groups={};dist=Counter();counts=Counter();unreadable=0
     active=queued_genres(c)
     raw_rows=c.execute("SELECT path,json_extract(body,'$.values.genre'),json_extract(body,'$.signature'),json_extract(body,'$.error') FROM v7_files").fetchall()
-    decoded=[(r[0],json.loads(r[1] or '[]'),json.loads(r[2] or 'null'),r[3]) for r in raw_rows]
-    context=genre_context(((p,x) for p,x,s,e in decoded if not e),conf) if conf['genre_from_library'] else {}
+    remembered=m.v11.genre_memory(c);cleared=set()
+    decoded=[]
+    for path,raw,sig,error in raw_rows:
+        values=json.loads(raw or '[]');signature=json.loads(sig or 'null')
+        if not values and path in remembered and remembered[path][0]==signature:
+            values=remembered[path][1];cleared.add(path)
+        decoded.append((path,values,signature,error))
+    context=genre_context(((p,x) for p,x,s,e in decoded if not e and p not in cleared),conf) if conf['genre_from_library'] else {}
     candidates=defaultdict(Counter);cache={};decisions={}
     locks={path for path,raw in c.execute('SELECT path,body FROM v7_manual') if 'genre' in json.loads(raw)}
     dismissed={r[0] for r in c.execute('SELECT id FROM v71_dismissed')}
@@ -115,18 +121,21 @@ def genre_index(conf,c):
         if error:unreadable+=1;continue
         key=tuple(sorted(values))
         if key not in cache:cache[key]=v74.source_group(values,conf)
-        g=cache[key];counts[g['kind']]+=1
+        g=cache[key]
+        if path in cleared and g['kind']=='approved':g=g|{'kind':'consolidation'}
+        counts[g['kind']]+=1
         if g['kind']=='approved':dist[g['genre']]+=1;continue
         group=groups.setdefault(g['id'],g|{'tracks':0,'suggested':'','confidence':'review','reason':'Choose approved genre','resolve_tracks':0,'strip_tracks':0})
         group['tracks']+=1
+        if path in cleared:group['remembered']=group.get('remembered',0)+1
         hints=tuple(context_hint(path,context));decision_key=(key,hints)
         if decision_key not in decisions:decisions[decision_key]=v77.local_genre(values,conf,hints,genre_decision)
         target,confidence,reason=decisions[decision_key]
         candidates[g['id']][(target,confidence,reason)]+=1
-        active_kind='missing genres' if g['kind']=='missing' else 'incorrect genres'
+        active_kind='missing genres' if g['kind']=='missing' or path in cleared else 'incorrect genres'
         can=(path not in locks and v.issue_id(active_kind,path) not in dismissed and Path(path).suffix.lower() in v.REPAIRABLE and isinstance(signature,list) and len(signature)==2 and (conf['missing_genre'] if g['kind']=='missing' else conf['genre']))
         choice=target if can and (confidence=='high' or conf['genre_auto_context']) else ''
-        strip=bool(can and not target and v77.should_strip(values,conf))
+        strip=bool(path not in cleared and can and not target and v77.should_strip(values,conf))
         if choice:group['resolve_tracks']+=1
         if strip:group['strip_tracks']+=1
         rows.append((path,signature,values,g['id'],choice,strip))
@@ -158,7 +167,9 @@ def genre_batch(body:dict,req:Request):
     if not v.write_enabled():m.err(409,'Music library writes are disabled.')
     mode=body.get('mode','manual');kind=body.get('kind','');q=body.get('q','')
     if mode not in ('manual','high','suggested','resolve') or not isinstance(q,str) or len(q)>200 or kind not in ('','consolidation','unmapped','multiple','missing'):m.err(400,'Invalid genre selection.')
-    with m.db() as c:rows,groups,_,_,_=genre_index(conf,c)
+    with m.db() as c:
+        rows,groups,_,_,_=genre_index(conf,c);memory=m.v11.genre_memory(c)
+        remembered_paths={p for p,s,values,_,_,_ in rows if p in memory and memory[p][0]==s and memory[p][1]==values}
     if mode=='resolve':
         allowed={g['id'] for g in groups.values() if not g.get('pending') and (not kind or g['kind']==kind) and q.casefold() in g['genre'].casefold()}
         plans=[];selected=0;counts=Counter();targets=defaultdict(set)
@@ -197,7 +208,7 @@ def genre_batch(body:dict,req:Request):
     if not targets:m.err(409,'No eligible unqueued genre groups.')
     plans=[]
     for path,sig,values,ident,_,_ in rows:
-        if ident not in targets or not isinstance(sig,list) or len(sig)!=2 or Path(path).suffix.lower() not in v.REPAIRABLE or values==[targets[ident]]:continue
+        if ident not in targets or not isinstance(sig,list) or len(sig)!=2 or Path(path).suffix.lower() not in v.REPAIRABLE or values==[targets[ident]] and not (path in remembered_paths):continue
         plans.append({'path':path,'signature':sig,'changes':{'genre':targets[ident]},'remove':[],'move':False,'source_ids':[]})
     # Validate all rule changes before enqueueing. At execution, stale rule edits fail atomically.
     if rules:rule_settings(conf,rules)

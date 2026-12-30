@@ -1,3 +1,12 @@
+# v0.11.0
+
+- Release-aware Singles detection and correction, protection for incomplete albums and EPs, consistent multi-track single handling, audited restoration where possible.
+- Remember unresolved genre combinations after clearing tags and expose them for correction and learning.
+- Discover search and direct artist requests; improved recommendation filtering and artist genres.
+- My Music Atlas, consolidated admin navigation, category-based automatic tagging settings and contextual repair explanations.
+- Navidrome playlist creation/update, listening-story presentation, persistent levels and listening achievements, sharing preferences.
+- macOS/iOS-inspired panels, system typography, animation and improved responsive layouts.
+
 # v0.10.0
 
 - Read-only historical Navidrome scrobble imports with incremental cursor, private lifetime totals and honest date coverage.

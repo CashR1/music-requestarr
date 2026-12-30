@@ -281,7 +281,7 @@ def playlist(body:dict,req:Request):
     return {'created':True,'id':(p.get('playlist') or {}).get('id')}
 def profile_data(name,private=False):
     with m.db() as c:r=c.execute('SELECT body,avatar IS NOT NULL,banner IS NOT NULL FROM v10_profiles WHERE name=?',(name,)).fetchone()
-    d={'name':name,'display_name':name,'bio':'','favorite':'','share_wrapped':False,'avatar':False,'banner':False}
+    d={'name':name,'display_name':name,'bio':'','favorite':'','share_wrapped':True,'avatar':False,'banner':False}
     if r:d.update(json.loads(r[0]));d.update(avatar=bool(r[1]),banner=bool(r[2]))
     if not private:d.pop('share_wrapped',None)
     return d
@@ -337,6 +337,7 @@ def community(req:Request,year:int=0):
         if p['share_taste'] and v5.prefs(viewer)['share_taste'] and name!=viewer and mine:
             other,_=taste(name);keys=set(mine)|set(other);a=sum(mine.values());b=sum(other.values())
             if b:d['match']=round(100*sum(min(mine[k]/a,other[k]/b) for k in keys))
+        lv=m.v11.listener_level(name);d.update(level=lv['level'],title=lv['title'],achievements=lv['earned'])
         people.append(d)
         if profile_data(name,True)['share_wrapped']:
             r=recap_data(name,'yearly',str(dt.date(year,1,1)))

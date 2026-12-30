@@ -59,7 +59,7 @@ class ACLAndGroupTest(unittest.TestCase):
     def test_singles_move_only_with_acl_and_restore(self):
         self.start();p=self.create('Single',['Rap'])
         target=self.root/'Dax'/'Single Release'/'Single.flac';target.parent.mkdir(parents=True)
-        p.rename(target);f=FLAC(target);f['album']=['Singles'];f['artist']=['Different credited artist'];f.save();os.chmod(target,0o664);os.utime(target,(time.time()-1800,)*2)
+        p.rename(target);f=FLAC(target);f['album']=['Singles'];f['releasetype']=['single'];f['artist']=['Different credited artist'];f.save();os.chmod(target,0o664);os.utime(target,(time.time()-1800,)*2)
         other=target.parent.parent/'Other Release'/'Other.flac';other.parent.mkdir();shutil.copyfile(target,other);f=FLAC(other);f['album']=['Album'];f.save();os.utime(other,(time.time()-1800,)*2)
         with patch.dict(os.environ,self.env(self.root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
             self.post('/v7/settings',{'backup_mode':'full'})

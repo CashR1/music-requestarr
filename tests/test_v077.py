@@ -81,7 +81,7 @@ class SinglesAndGenres(unittest.TestCase):
         from mutagen.id3 import TXXX
         from mutagen.mp4 import MP4FreeForm
         raw=ID3(a);raw.add(TXXX(encoding=3,desc='REQUESTARR_ALBUMID',text=['legacy-id']));raw.save(a)
-        raw=MP4(b);raw['----:com.apple.iTunes:REQUESTARR_ALBUMID']=[MP4FreeForm(b'legacy-id')];raw.save()
+        raw=MP4(b);raw['----:com.apple.iTunes:REQUESTARR_ALBUMID']=[MP4FreeForm(b'legacy-id')];raw['----:com.apple.iTunes:MusicBrainz Album Type']=[MP4FreeForm(b'single')];raw.save()
         for p in (a,b):os.utime(p,(time.time()-1800,)*2)
         with patch.dict(os.environ,self.env(self.root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
             self.request('/v7/settings',{'auto_apply':True,'singles_folder':True,'auto_single_move':True})

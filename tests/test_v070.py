@@ -43,7 +43,7 @@ class V070(unittest.TestCase):
         self.assertFalse(v.settings()['enabled'])
     def fixture(self,root,folder='One Track',name='Track.flac',genre='Midwest Emo',artist='Wrong'):
         p=root/'Test Artist'/folder/name;p.parent.mkdir(parents=True,exist_ok=True)
-        subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=44100:cl=mono','-t','1','-metadata','title=Track','-metadata','artist='+artist,'-metadata','album='+folder,'-metadata','genre='+genre,'-y',str(p)],check=True)
+        subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=44100:cl=mono','-t','1','-metadata','title=Track','-metadata','artist='+artist,'-metadata','album='+folder,'-metadata','genre='+genre,'-metadata','releasetype=single','-y',str(p)],check=True)
         os.utime(p,(time.time()-1800,)*2);return p
     @unittest.skipUnless(shutil.which('ffmpeg'),'ffmpeg needed for silent synthetic test files')
     def test_scan_incremental_single_repair_undo(self):

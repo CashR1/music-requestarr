@@ -97,8 +97,8 @@ class RepairV78(unittest.TestCase):
         self.start()
         a=self.create('A','Release','One',album='Original')
         Image.new('RGB',(40,40),'red').save(a.parent/'cover.png')
-        b=self.create('B','Some release','One',album='Singles')
-        self.create('B','Some release','Two',album='Singles')
+        b=self.create('B','Some release','One',album='Singles',release='')
+        self.create('B','Some release','Two',album='Singles',release='')
         with patch.dict(os.environ,self.env(self.root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}):
             t.scan_library()
             rows=self.issues('missed singles')

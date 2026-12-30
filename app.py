@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-VERSION = '0.10.0'
+VERSION = '0.11.0'
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.getenv('DATA_DIR', '/data'))
 DB = DATA / 'requests.sqlite3'
@@ -435,7 +435,7 @@ def search(req:Request,q:str=''):
         artists=[]
     def rank(a):
         name=str(a.get('artistName','')).casefold().strip()
-        return (0 if direct and valid_mid(a.get('foreignArtistId'))==direct or name==query else 1 if name.startswith(query) else 2 if query in name else 3)
+        return (0 if direct and valid_mid(a.get('foreignArtistId'))==direct or name==query else 4 if 'tribute' in name or 'tribute' in str(a.get('disambiguation','')).casefold() else 1 if name.startswith(query) else 2 if query in name else 3)
     # A name is not an identity. Only deduplicate identical MusicBrainz IDs.
     merged={}
     for a in dicts(artists)+local:
@@ -876,7 +876,7 @@ def public_metadata(provider,path,params,body=None):
         delay=1.1-(t-PUBLIC_LAST.get(provider,0))
         if delay>0:time.sleep(delay)
         PUBLIC_LAST[provider]=time.monotonic()
-        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.10.0 (https://github.com/CashR1/music-requestarr)'})
+        result=call(base,path,method='POST' if body is not None else 'GET',params=params,data=body,headers={'User-Agent':'MusicRequestarr/0.11.0 (https://github.com/CashR1/music-requestarr)'})
         with PUBLIC_LOCK:
             PUBLIC_CACHE[key]=(time.monotonic(),result)
             if len(PUBLIC_CACHE)>128:PUBLIC_CACHE.pop(min(PUBLIC_CACHE,key=lambda k:PUBLIC_CACHE[k][0]))
@@ -1148,3 +1148,6 @@ SCHEMA += v9.SCHEMA
 
 import v10
 SCHEMA += v10.SCHEMA
+
+import v11
+SCHEMA += v11.SCHEMA

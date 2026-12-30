@@ -69,7 +69,7 @@ class V060(unittest.TestCase):
     def test_single_scan_preview_repair_undo(self):
         self.setup_portal();root=Path(self.tmp.name)/'music';folder=root/'Test Artist'/'One Track';folder.mkdir(parents=True)
         p=folder/'Track.flac'
-        subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=44100:cl=mono','-t','0.3','-metadata','title=Track','-metadata','artist=Wrong','-metadata','album=Original','-y',str(p)],check=True)
+        subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=44100:cl=mono','-t','0.3','-metadata','title=Track','-metadata','artist=Wrong','-metadata','album=Original','-metadata','musicbrainz_albumtype=single','-y',str(p)],check=True)
         original=p.read_bytes();(folder/'cover.jpg').write_bytes(b'fixture')
         os.utime(p,(time.time()-1200,)*2)
         # A multi-track album is never classified as a single.

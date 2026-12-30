@@ -410,6 +410,8 @@ def recommendations(req:Request,genre:str='',country:str='',decade:str=''):
         dismissed={r[0] for r in c.execute("SELECT mid FROM v8_discovery WHERE name=? AND json_extract(body,'$.action')='dismissed'",(name,))}
         requested={r[0] for r in c.execute('SELECT j.mbid FROM jobs j JOIN subscriptions s ON s.job=j.id WHERE s.name=?',(name,))}
     result={};errors=[]
+    def real_artist(name,description=''):
+        return name.casefold().strip() not in {'various artists','unknown artist','[unknown]','[no artist]','[traditional]'} and not re.search(r'\btribute\b',name+' '+description,re.I)
     if not any((genre,country,decade)):
         # Seed related-artist lookup with the actual most frequently sampled artists.
         # Only the public artist MBID (not username, listening history or counts) is sent.
@@ -422,7 +424,7 @@ def recommendations(req:Request,genre:str='',country:str='',decade:str=''):
             for items in data.values() if isinstance(data,dict) else []:
                 for a in m.dicts(items):
                     mid=m.valid_mid(a.get('similar_artist_mbid'));an=str(a.get('similar_artist_name') or a.get('artist_name') or '').strip()
-                    if not mid or not an or mid==seed or mid in known_ids|dismissed|requested or an.casefold() in known_names:continue
+                    if not mid or not an or not real_artist(an) or mid==seed or mid in known_ids|dismissed|requested or an.casefold() in known_names:continue
                     result.setdefault(mid,{'mbid':mid,'name':an[:200],'image':m.artwork(mid),'genres':[],'reason':'Related to '+seed_name+' in ListenBrainz','in_lidarr':False})
     for g in queries:
         terms=['tag:"'+g+'"']
@@ -433,9 +435,9 @@ def recommendations(req:Request,genre:str='',country:str='',decade:str=''):
         except Exception:errors.append(g);continue
         for a in m.dicts(data.get('artists')):
             mid=m.valid_mid(a.get('id'));an=str(a.get('name','')).strip()
-            if not mid or not an or mid in known_ids|dismissed|requested or an.casefold() in known_names:continue
-            result.setdefault(mid,{'mbid':mid,'name':an[:200],'image':m.artwork(mid),'genres':[g],'reason':'Genre present in your frequent albums: '+g if g in genres else 'Selected genre: '+g,'in_lidarr':False,'description':str(a.get('disambiguation',''))[:200]})
-    return {'artists':list(result.values())[:24],'genres':genres,'note':'Recommendations use related artists and genre tags from your Navidrome frequent-album sample. Existing library/catalog artists and dismissed recommendations are excluded. Not acoustic similarity.'+(' Some provider lookups failed: '+', '.join(errors) if errors else '')}
+            if not mid or not an or not real_artist(an,str(a.get('disambiguation',''))) or mid in known_ids|dismissed|requested or an.casefold() in known_names:continue
+            result.setdefault(mid,{'mbid':mid,'name':an[:200],'image':m.artwork(mid),'genres':[str(x.get('name'))[:80] for x in m.dicts(a.get('tags')) if x.get('name')][:5],'reason':'Genre match from your listening: '+g if g in genres else 'Selected genre: '+g,'in_lidarr':False,'description':str(a.get('disambiguation',''))[:200]})
+    return {'artists':list(result.values())[:24],'genres':genres,'note':'Recommendations prioritize related artists and use your imported listening history when available. Existing library/catalog artists and dismissed recommendations are excluded. Not acoustic similarity.'+(' Some provider lookups failed: '+', '.join(errors) if errors else '')}
 
 @m.app.get('/api/v8/discovery-history')
 def history(req:Request):

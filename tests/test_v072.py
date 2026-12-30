@@ -17,7 +17,7 @@ class InlineFixTest(unittest.TestCase):
     def info(self,p):
         tags={k:'' for k in v.TAG_KEYS}
         tags.update(artist=p.parent.parent.name,albumartist=p.parent.parent.name,album='Singles' if p.stem.startswith('Tagged') else 'Release',title=p.stem,genre='Midwest Emo' if p.stem.startswith('Mapped') else 'Mystery' if p.stem.startswith('Unknown') else 'Rock')
-        return {'tags':tags,'values':{k:[val] if val else [] for k,val in tags.items()},'extra':[],'length':5,'bitrate':96,'sample_rate':44100,'format':'MP3','lossless':False,'signature':v.signature(p),'size':p.stat().st_size,'embedded_art':False}
+        return {'tags':tags,'values':{k:[val] if val else [] for k,val in tags.items()},'extra':[],'length':5,'bitrate':96,'sample_rate':44100,'format':'MP3','lossless':False,'signature':v.signature(p),'size':p.stat().st_size,'embedded_art':False,'singles_identity':{'version':4,'release_types':['single'] if p.parent.name=='Release' else []}}
     def env(self,root):return {'MUSIC_LIBRARY_ROOT':str(root),'MUSIC_LIBRARY_WRITE_ENABLED':'true'}
     def make_plan(self,body):
         r=self.post('/v72/plan',body);self.assertEqual(r.status_code,200,r.text);return r.json()
@@ -90,7 +90,7 @@ class InlineFixTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('ffmpeg'),'ffmpeg needed')
     def test_real_inline_genre_and_single_repair(self):
         self.setup_portal();root=Path(self.tmp.name)/'music';p=root/'A'/'Single'/'Track.flac';p.parent.mkdir(parents=True)
-        subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=44100:cl=mono','-t','1','-metadata','title=Track','-metadata','artist=A','-metadata','album_artist=A','-metadata','album=Release','-metadata','genre=Midwest Emo','-y',str(p)],check=True)
+        subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=44100:cl=mono','-t','1','-metadata','title=Track','-metadata','artist=A','-metadata','album_artist=A','-metadata','album=Release','-metadata','genre=Midwest Emo','-metadata','releasetype=single','-y',str(p)],check=True)
         os.utime(p,(time.time()-1800,)*2)
         with patch.dict(os.environ,self.env(root)),patch.object(m,'lid',return_value={'totalRecords':0,'records':[]}),patch.object(v,'rescan',return_value=True):
             self.post('/v7/settings',{'backup_mode':'full'})

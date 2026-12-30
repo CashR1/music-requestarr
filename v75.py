@@ -126,13 +126,13 @@ def retry_preview(body:dict,req:Request):
         r=c.execute("SELECT body FROM v72_plans WHERE id=? AND state='done'",(job['body']['plan'],)).fetchone()
         if not r:m.err(409,'Retry selection expired. Open Library Fixes again.')
         data=json.loads(r[0]);items=data.get('retry',[]);plans=[]
-        if data.get('summary',{}).get('repair_revision')!=78:m.err(409,'Old repair policy. Scan and select the files again.')
+        if data.get('summary',{}).get('repair_revision')!=110:m.err(409,'Old repair policy. Scan and select the files again.')
         for p in items:
             try:
                 if t.signature(t.safe_file(p['path']))!=p['signature']:continue
                 if not all(v72.still_active(c,x,p['signature'],conf) for x in p['source_ids']):continue
                 t.validate_changes(p['changes'],p.get('editor') is True)
-                if p.get('move') and not t.singleton(t.safe_file(p['path'])):continue
+                if p.get('move') or p.get('restore_album'):t.inspect_plan(p)
                 plans.append(p)
             except Exception:continue
     summary={'id':uuid.uuid4().hex,'action':'fix','selected':len(items),'eligible':len(plans),'covered':len(plans),'skipped':len(items)-len(plans),'moves':sum(bool(p.get('move')) for p in plans),'sample':plans[:3],'fast':True,**m.v73.estimate_backup(plans,conf),'backup_free':shutil.disk_usage(m.DATA).free}

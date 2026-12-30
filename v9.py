@@ -267,17 +267,17 @@ def weekly(req:Request):
     if not m.v4_settings()['discovery'] or not v5.settings()['musicbrainz']:return {'artists':[],'genres':[],'note':'External discovery is disabled by your administrator.'}
     with m.db() as c:
         row=c.execute('SELECT body FROM v9_weekly WHERE name=? AND week=?',(u['name'],week)).fetchone()
-    if row:
+    if row and json.loads(row[0]).get('recommendation_version')==11:
         d=json.loads(row[0])
         with m.db() as c:
             excluded={r[0] for r in c.execute("SELECT mid FROM v8_discovery WHERE name=? AND json_extract(body,'$.action')='dismissed'",(u['name'],))}
             excluded.update(r[0] for r in c.execute('SELECT j.mbid FROM jobs j JOIN subscriptions s ON s.job=j.id WHERE s.name=?',(u['name'],)))
         d['artists']=[a for a in d.get('artists',[]) if a['mbid'] not in excluded]
         return d
-    d=v8.recommendations(req)
+    d=v8.recommendations(req);d['recommendation_version']=11
     if d.get('artists'):
         with m.db() as c:
-            c.execute('INSERT OR IGNORE INTO v9_weekly VALUES(?,?,?)',(u['name'],week,json.dumps(d)))
+            c.execute('INSERT OR REPLACE INTO v9_weekly VALUES(?,?,?)',(u['name'],week,json.dumps(d)))
     return d
 
 @m.app.get('/api/v9/challenges')

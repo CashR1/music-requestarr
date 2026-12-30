@@ -1,3 +1,19 @@
+# Upgrade to v0.11.0 from v0.10.0
+
+1. Finish active repair jobs and back up the Requestarr /data volume and music library. Keep the existing app name, volume, UID/GID, music mount, connection settings and Navidrome history mount. Stop other taggers writing to the same files.
+2. Extract the repository ZIP over your existing checkout, including .github. Commit and push, then create the tag **v0.11.0**. Wait for Publish container to succeed before setting the existing TrueNAS image to:
+
+       image: ghcr.io/cashr1/music-requestarr:0.11.0
+
+3. Restart the app and run a preview scan. Review Missed singles. Choose Repair Singles completely for confirmed releases. Ambiguous releases stay review-only; do not force a move without checking the folder and metadata. Existing albums with incorrect Singles tags can be repaired when verified evidence establishes the proper release. Already moved tracks require matching audit provenance; otherwise review manually.
+4. Check your Genre distribution and corrections. New unresolved genre removals retain the original combination in the Requestarr database. Correct a combination to teach the engine; previously cleared tags may not have this history.
+5. Verify Administration > Connections and My Music > Your listening, then create a small mix playlist using your own Navidrome account. Review sharing settings under Profile. No new Navidrome grouping setting or custom music tag is required.
+6. Enable automatic repair settings only after reviewing the scan. Empty source folders are removed when the configured cleanup permits it. Keep folders that contain remaining files. Do not delete your existing data volume.
+
+See [FEATURES-v0.11.0.md](FEATURES-v0.11.0.md).
+
+---
+
 # Upgrade to v0.10.0 from v0.9.0
 
 1. Finish active repair jobs and back up the existing Requestarr /data volume. Retain the existing application name, UID/GID, music mount, environment and connection settings.

@@ -361,6 +361,9 @@ def verify_single(row):
     if not p.is_file() or stat_sig(p)!=row['signature']:m.err(409,'File changed since scan. Run a new scan.')
     root=music_root();parts=p.relative_to(root).parts
     if len(parts)<3:m.err(409,'Expected artist/album/track layout.')
+    import release11,v7
+    info=v7.current_info(p)
+    if release11.classify(row['path'],info,[info])!='single':m.err(409,'Unverified single release. Use Library Fixes to review.')
     if p.parent.name.casefold()!='singles':
         if any(d.is_dir() for d in p.parent.iterdir()) or len([f for f in p.parent.iterdir() if f.is_file() and f.suffix.lower() in AUDIO])!=1:
             m.err(409,'Folder no longer contains exactly one audio file.')

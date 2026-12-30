@@ -44,6 +44,8 @@ def filter_sql(kind='',q='',s=None):
     clause+=" AND (json_extract(body,'$.kind')!='metadata' OR ("+(' OR '.join(meta) if meta else '0')+"))"
     singles=[]
     if conf['singles_identity']:singles.append("json_extract(body,'$.single_group')=1")
+    if conf['restore_album_singles']:singles.append("json_extract(body,'$.restore_album')=1")
+    if conf['singles']:singles.append("json_extract(body,'$.review_single')=1")
     if conf['singles_metadata']:singles.append("(json_extract(body,'$.single_wrong_tag')=1 OR instr(json_extract(body,'$.single_reason'),'album tag')>0)")
     if conf['singles_folder']:singles.append("(json_extract(body,'$.single_move')=1 OR instr(json_extract(body,'$.single_reason'),'wrong folder')>0 OR json_extract(body,'$.single_reason')='tagged outside multi-file folder')")
     # Old records without the reason field remain visible until the preview refresh.
@@ -90,6 +92,13 @@ def inline_plan(row,conf,genre='',move_singles=True,locks=None,operation='',info
         remove=[]
     elif kind=='missed singles':
         if len(parts)<3:return None
+        if row.get('restore_album'):
+            if not conf['restore_album_singles'] or operation not in ('','singles_both','singles_tags'):return None
+            if row.get('restore_destination') and (operation=='singles_tags' or not move_singles):return None
+            target=(row.get('suggested') or {}).get('album')
+            if not target or target.casefold()=='singles':return None
+            return {'path':path,'signature':sig,'changes':{'album':target},'remove':[],'move':bool(row.get('restore_destination')),'single_group':False,'restore_album':True,'restore_destination':row.get('restore_destination',''),'clear':[],'source_ids':[row['id']]}
+        if row.get('review_single'):return None
         inside=len(parts)==3 and parts[1].casefold()=='singles'
         can_move=not inside and conf['singles_folder'] and row.get('single_move',True)
         # Candidate eligibility is revalidated on the actual file by inspect_plan.
@@ -195,7 +204,7 @@ def create_plan(body:dict,req:Request):
                 if set(prior.get('clear',[])) & set(p['changes']) or set(p.get('clear',[])) & set(prior['changes']):
                     conflicts.add(p['path']);continue
                 prior['clear']=sorted(set(prior.get('clear',[])+p.get('clear',[])));prior['single_group']=prior.get('single_group',False) or p.get('single_group',False);prior['split_album']=prior.get('split_album',False) or p.get('split_album',False)
-                prior['changes'].update(p['changes']);prior['remove']=sorted(set(prior['remove']+p['remove']));prior['move']|=p['move'];prior['source_ids']+=p['source_ids']
+                prior['restore_album']=prior.get('restore_album',False) or p.get('restore_album',False);prior['restore_destination']=prior.get('restore_destination') or p.get('restore_destination','');prior['changes'].update(p['changes']);prior['remove']=sorted(set(prior['remove']+p['remove']));prior['move']|=p['move'];prior['source_ids']+=p['source_ids']
             else:grouped[p['path']]=p
         plans=[p for k,p in grouped.items() if k not in conflicts]
         skipped=len(rows)-sum(len(p['source_ids']) for p in plans)
@@ -220,7 +229,7 @@ def create_plan(body:dict,req:Request):
     return save_draft(u,summary,plans)
 
 def save_draft(u,summary,plans):
-    summary['repair_revision']=78
+    summary['repair_revision']=110
     if not plans and not summary.get('genre_rule') and not summary.get('genre_rules'):return summary|{'id':None}
     ident=summary['id']
     with m.db() as c:
@@ -259,7 +268,7 @@ def apply(body:dict,req:Request):
         row=c.execute('SELECT * FROM v72_plans WHERE id=?',(ident,)).fetchone()
         if not row or row['actor']!=u['name'] or row['state']!='draft' or row['created']<m.now()-900:m.err(409,'Selection expired or already queued. Select again.')
         data=json.loads(row['body']);summary=data['summary']
-        if summary['action']=='fix' and summary.get('repair_revision')!=78:m.err(409,'Repair policy changed. Scan and select again.')
+        if summary['action']=='fix' and summary.get('repair_revision')!=110:m.err(409,'Repair policy changed. Scan and select again.')
         if summary['action']=='fix' and summary.get('backup_mode','full')!=t.settings()['backup_mode']:m.err(409,'Backup policy changed. Preview again.')
         if summary['action']=='fix' and summary['eligible'] and not v.write_enabled():m.err(409,'Music library writes are disabled.')
         queued=m.v76.queued_genres(c) if summary.get('genre_groups') or summary.get('genre_group') else {}
@@ -288,7 +297,7 @@ def run_batch(job):
         if not r or r['state']!='queued':m.err(409,'Saved selection unavailable.')
         data=json.loads(r['body']);c.execute("UPDATE v72_plans SET state='running' WHERE id=?",(ident,))
     action=data['summary']['action'];items=data['items'];
-    if action=='fix' and data['summary'].get('repair_revision')!=78:
+    if action=='fix' and data['summary'].get('repair_revision')!=110:
         with m.db() as c:c.execute("UPDATE v72_plans SET state='cancelled' WHERE id=?",(ident,))
         m.err(409,'Old repair plan cancelled. Scan and select again.')
     errors=[];retry=[];permission_streak=0;stop_reason='';done=failed=checked=moved=0;last=0;conf=t.settings();start=time.monotonic()

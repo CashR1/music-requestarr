@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import v77
 
-INDEX_VERSION = 3
+INDEX_VERSION = 4
 # Compact names include native ID3 frames, Vorbis comments and MP4 atoms.
 # Never include TPE1/TPE2, ©ART/aART or the canonical ARTIST/ALBUMARTIST.
 def norm(key):
